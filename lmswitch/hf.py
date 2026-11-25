@@ -59,7 +59,7 @@ def files(repo):
         base, idx, count = gguf.shard_info(name)
         key = os.path.join(d, base).replace("\\", "/")
         g = groups.setdefault(key, {"name": base, "files": [], "size": 0,
-                                    "projector": gguf.is_projector(name)})
+                                    "projector": gguf.is_projector(name), "drafter": gguf.is_drafter(name)})
         g["files"].append(path)
         g["size"] += (f.get("lfs") or {}).get("size") or f.get("size", 0)
         g["sizes"] = g.get("sizes", {}) | {path: (f.get("lfs") or {}).get("size") or f.get("size", 0)}

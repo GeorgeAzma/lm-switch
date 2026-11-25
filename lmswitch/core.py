@@ -16,7 +16,7 @@ MAINLINE = {"url": "https://github.com/ggml-org/llama.cpp", "ref": "master"}
 # per-model settings. Load settings restart the server; request settings are filled into
 # requests that leave them out, so every client gets them without a restart.
 LOAD_KEYS = ("fork", "ctx", "args", "ngl", "n_cpu_moe", "kv", "kv_v", "kv_gpu", "fa", "batch", "ubatch",
-             "threads", "mmap", "mlock", "mtp", "vision")
+             "threads", "mmap", "mlock", "mtp", "vision", "draft")
 REQUEST_KEYS = ("temperature", "top_p", "top_k", "min_p", "repeat_penalty", "presence_penalty",
                 "max_tokens", "seed", "system", "thinking", "thinking_budget")
 
@@ -139,8 +139,9 @@ class App:
             for d, _, names in os.walk(root):
                 ggufs = sorted(n for n in names if n.lower().endswith(".gguf"))
                 proj = [n for n in ggufs if gguf.is_projector(n)]
+                draft = gguf.pick_drafter([n for n in ggufs if gguf.is_drafter(n)])
                 for n in ggufs:
-                    if gguf.is_projector(n) or gguf.is_adapter(n):
+                    if gguf.is_projector(n) or gguf.is_adapter(n) or gguf.is_drafter(n):
                         continue
                     base, idx, count = gguf.shard_info(n)
                     if idx != 1:
@@ -150,7 +151,8 @@ class App:
                         continue                      # still downloading
                     mid = base if base not in found else f"{os.path.basename(d)}/{base}"
                     found[mid] = {"id": mid, "dir": d, "files": [os.path.join(d, p) for p in parts],
-                                  "projector": os.path.join(d, proj[0]) if proj else None}
+                                  "projector": os.path.join(d, proj[0]) if proj else None,
+                                  "drafter": os.path.join(d, draft) if draft else None}
         return found
 
     def model_info(self, m, hw=None):
@@ -161,10 +163,13 @@ class App:
         except Exception as e:  # noqa: BLE001
             return {**m, "error": f"unreadable GGUF: {e}", "settings": s}
         shape = fit.describe(heads, sum(sz for _, sz in heads))
-        info = self.evaluate(shape, s, hw, os.path.getsize(m["projector"]) if m["projector"] and s.get("vision", True) is not False else 0)
+        extra = ((os.path.getsize(m["projector"]) if m["projector"] and s.get("vision", True) is not False else 0) +
+                 (int(os.path.getsize(m["drafter"]) * 1.3) if m.get("drafter") and s.get("draft", True) is not False else 0))
+        info = self.evaluate(shape, s, hw, extra)
         info["caps"] = self.caps(m, shape, self.forks.get(info["fork"]))
         return {**m, **self.with_suggestion(info, self.repo_of(m)), "settings": s, "repo": self.repo_of(m),
-                "projector_bytes": os.path.getsize(m["projector"]) if m["projector"] else 0}
+                "projector_bytes": os.path.getsize(m["projector"]) if m["projector"] else 0,
+                "drafter_bytes": os.path.getsize(m["drafter"]) if m.get("drafter") else 0}
 
     def caps(self, m, shape, fork):
         """What the model takes and gives besides text. The running server's own report wins."""
@@ -397,7 +402,9 @@ class Runner:
 
     def sig(self, mid, media=False):
         """What the running server was started with; a change means a restart."""
-        return load_sig(self.app.cfg["models"].get(mid, {})) + ("|vision" if self.vision(mid, media) else "")
+        m = self.app.scan().get(mid) or {}
+        draft = f"|{m['drafter']}" if m.get("drafter") else ""      # a drafter that arrives later restarts it
+        return load_sig(self.app.cfg["models"].get(mid, {})) + ("|vision" if self.vision(mid, media) else "") + draft
 
     def acquire(self, name, pick=False, media=False):
         """Ensure `name` is loaded; returns its port. Must be paired with release(port).
@@ -514,7 +521,12 @@ class Runner:
             vision = self.vision(mid)
             if vision and fork.has_flag("--mmproj"):
                 args += ["--mmproj", m["projector"]]
-            args += self.default_args(fork, info["shape"], plan, s)
+            # a drafter trained for this model guesses a few tokens ahead and the model checks them all at once:
+            # faster answers, the same output. It takes the place of a built-in MTP head.
+            draft = m.get("drafter") and s.get("draft", True) is not False and plan["mode"] != "cpu" and fork.has_flag("-md")
+            if draft:
+                args += ["-md", m["drafter"], "-ngld", "999", "--spec-draft-n-max", "3"]
+            args += self.default_args(fork, info["shape"], plan, {**s, "mtp": False} if draft else s)
             args += fork.cfg.get("server_args", []) + s.get("args", [])
 
             log = open(self.log_path, "w", encoding="utf-8")
@@ -562,7 +574,7 @@ class Runner:
                 pass
             self.current = {"model": mid, "fork": fork.name, "proc": proc, "port": port, "inflight": 0,
                             "args": args, "plan": plan, "vram_used": used,
-                            "sig": load_sig(s) + ("|vision" if vision else "")}
+                            "sig": load_sig(s) + ("|vision" if vision else "") + (f"|{m['drafter']}" if m.get("drafter") else "")}
         except Cancelled:
             raise
         except Exception as e:

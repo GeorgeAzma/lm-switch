@@ -185,7 +185,9 @@ function renderLib() {
 
 // what a model can do beyond text, as small pills after its name; a "-mtp" file name becomes the MTP pill
 const MTP = /[-_.]mtp$/i, shown = id => id.replace(MTP, "");
-const badges = ({ vision, mtp, id }) => [!!vision && h("span", { cls: "badge", "data-tip": "Sees pictures" }, "vision"),
+// the drafter to fetch with a model: the current 8-bit one (as gguf.pick_drafter)
+const pickDraft = groups => { const d = (groups || []).filter(g => g.drafter); const ok = d.filter(g => !/[-_.]old/i.test(g.name)); return (ok.length ? ok : d).sort((a, b) => !/q8/i.test(a.name) - !/q8/i.test(b.name) || a.name.length - b.name.length)[0]; };
+const badges = ({ vision, mtp, draft, id }) => [!!draft && h("span", { cls: "badge", "data-tip": "A small drafter guesses ahead and the model checks it, for faster answers" }, "DSpark"),!!vision && h("span", { cls: "badge", "data-tip": "Sees pictures" }, "vision"),
   !!mtp && h("span", { cls: "badge", "data-tip": "Drafts ahead with its own head, for faster answers" }, "MTP")];
 
 // a download is a pill that fills with light as it arrives, like a slider filling to its value
@@ -211,7 +213,7 @@ function modelRow(m) {
     onclick: e => e.target.closest(".bar, .ctx, .eng, .x, .err, pre, .sets") || choose(m) },
     h("div", { cls: "top" },
       h("span", { cls: "name", title: m.shape ? [m.id, m.shape.arch, size(m.shape.total_bytes)].join(" · ") : null, }, shown(m.id)),
-      badges({ vision: m.caps?.includes("image"), mtp: m.shape?.mtp, id: m.id }),
+      badges({ vision: m.caps?.includes("image"), mtp: m.shape?.mtp && !m.drafter, draft: m.drafter, id: m.id }),
       eng),
     m.error ? h("div", { cls: "err" }, m.error) : p && fitBar({
       fixed: p.fixed, per: p.per_token, ctx: p.ctx, auto: !s.ctx, max: m.shape.n_ctx_train, loading,
@@ -341,7 +343,7 @@ async function toggleRepo(repo, body) {
   const inspect = api(`/api/hf/inspect?repo=${enc(repo)}`).catch(() => false);
   const groups = await api(`/api/hf/files?repo=${enc(repo)}`).catch(e => (fail(e), null));
   if (!groups) return body.replaceChildren();
-  const models = groups.filter(g => !g.projector), proj = groups.filter(g => g.projector);
+  const models = groups.filter(g => !g.projector && !g.drafter), proj = groups.filter(g => g.projector);
   if (!models.length) return body.replaceChildren(h("div", { cls: "val" }, "No GGUF models"));
   repoGroups[repo] = groups;
   showRepo(repo, body, models, proj, null);
@@ -363,7 +365,7 @@ function showRepo(repo, body, models, proj, info) {
         g === best && h("span", { cls: "dot", title: "Best fit" }),
         h("span", { cls: "name", title: g.name, onclick: () => have ? choose(MODELS.find(m => m.id === g.name)) : download(repo, g, info) },
           shown(g.name.slice(prefix.length) || g.name)),
-        badges({ vision: proj.length, mtp: MTP.test(g.name), id: g.name }),
+        badges({ vision: proj.length, mtp: MTP.test(g.name), draft: pickDraft(repoGroups[repo]), id: g.name }),
         h("span", { cls: "badge" + (have ? " have" : "") }, have ? "Downloaded" : size(g.size))),
       !g.projector && pl && fitBar({ fixed, per: pl.per_token, ctx: autoCtx(fixed) }));
   };
@@ -386,11 +388,12 @@ const commonPrefix = names => {
 // the projector to fetch with a model: Q8_0 sees as well as F16 at half the size
 const pickProj = groups => { const p = (groups || []).filter(g => g.projector); return p.find(g => /q8/i.test(g.name)) || p.sort((a, b) => a.size - b.size)[0]; };
 async function download(repo, g, info) {
-  const pr = !g.projector && pickProj(repoGroups[repo]);
+  const pr = !g.projector && !g.drafter && pickProj(repoGroups[repo]);
+  const dr = !g.projector && !g.drafter && pickDraft(repoGroups[repo]);
   const ok = await api(`/api/hf/download?repo=${enc(repo)}&name=${enc(g.name)}`, {}).then(() => true, e => (fail(e), false));
   if (!ok) return;
-  if (pr) api(`/api/hf/download?repo=${enc(repo)}&name=${enc(pr.name)}`, {}).catch(fail);
-  toast(`Downloading ${g.projector ? "vision" : g.name}` + (pr ? " with vision" : "") + (info?.suggest_fork ? ` and building ${info.suggest_fork.name}` : ""));
+  for (const x of [pr, dr]) if (x) api(`/api/hf/download?repo=${enc(repo)}&name=${enc(x.name)}`, {}).catch(fail);
+  toast(`Downloading ${g.projector ? "vision" : g.name}` + (pr || dr ? " with " + [pr && "vision", dr && "its drafter"].filter(Boolean).join(" and ") : "") + (info?.suggest_fork ? ` and building ${info.suggest_fork.name}` : ""));
   if (!g.projector && !sel) sel = localStorage.sel = g.name;
   refresh(true);
 }

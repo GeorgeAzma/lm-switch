@@ -118,6 +118,17 @@ def is_adapter(filename):
     return bool(re.search(r"(?:^|[-_.])(?:lora|adapter|control[-_]?vector)(?:[-_.]|$)", filename, re.I))
 
 
+def is_drafter(filename):
+    """A small speculative drafter trained for the model beside it (Inkling 2 ships a DSpark one)."""
+    return bool(re.search(r"(?:^|[-_.])(?:dspark|dflash2?|lilicorr|eagle3?)(?:[-_.]|$)", filename, re.I))
+
+
+def pick_drafter(names):
+    """Of several drafters, the current one at 8 bits: drafts are cheap, so precision beats size here."""
+    ok = [n for n in names if not re.search(r"[-_.]old(?:[-_.]|$)", n, re.I)] or list(names)
+    return sorted(ok, key=lambda n: (not re.search(r"q8", n, re.I), len(n)))[0] if ok else None
+
+
 def is_projector(filename):
     """The vision/audio encoder beside a model: "mmproj-...", or a name ending in "-vision" / "-clip"
     (a quant may follow). "Llama-3.2-11B-Vision-Instruct" is a model, not a projector."""

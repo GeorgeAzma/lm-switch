@@ -48,7 +48,8 @@ const SET = [
   { k: "get_vision", core: true, g: "Speed and memory", label: "Vision", words: "mmproj projector image picture multimodal see eyes download", get: true, fmt: () => "",
     only: m => !m.projector && m.repo && pickProj(repoGroups[m.repo]) },
   { k: "threads", tip: "Threads for the parts that run on the CPU", g: "Speed and memory", label: "CPU threads", words: "threads cores -t", min: 1, max: cores, step: 1, def: () => Math.max(1, cores() / 2), fmt: int },
-  { k: "mtp", tip: "Guesses ahead with the model's own draft head, for faster answers", g: "Speed and memory", label: "Draft with MTP", words: "speculative decoding multi-token prediction draft", choices: [null, false], fmt: v => onoff(v !== false), only: m => m.shape?.mtp },
+  { k: "draft", tip: "A small model trained to guess its next words; same answers, faster", g: "Speed and memory", label: "Drafter", words: "speculative decoding dspark dflash draft model -md", choices: [null, false], fmt: v => onoff(v !== false), cost: (v, m) => v === false ? 0 : m.drafter_bytes, only: m => m.drafter },
+  { k: "mtp", tip: "Guesses ahead with the model's own draft head, for faster answers", g: "Speed and memory", label: "Draft with MTP", words: "speculative decoding multi-token prediction draft", choices: [null, false], fmt: v => onoff(v !== false), only: m => m.shape?.mtp && !m.drafter },
   { k: "args", tip: "Extra llama-server arguments", g: "Speed and memory", label: "Flags", words: "arguments command line cli extra llama-server", text: true, fmt: v => (v || []).join(" ") || "none" },
 ];
 // the compute buffer grows with the physical batch: logits for every token in it, plus activations
