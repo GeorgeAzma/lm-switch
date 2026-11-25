@@ -11,7 +11,7 @@ const KVT = ["f32", "bf16", "f16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_
 const KVB = { f32: 4, f16: 2, bf16: 2, q8_0: 34 / 32, q5_1: 24 / 32, q5_0: 22 / 32, q4_1: 20 / 32, q4_0: 18 / 32, iq4_nl: 18 / 32 };
 // what one half of the cache costs at this context, so the choice shows its price
 const kvBytes = (m, half, t, ctx) => (m.shape?.[half] || 0) * KVB[t] / 2 * (ctx ?? m.plan?.ctx ?? 0);
-const kOf = m => m.settings?.kv || "f16";
+const kOf = m => m.settings?.kv || m.plan?.kv || "f16";
 const p2 = x => 2 ** Math.round(Math.log2(x));     // snap to powers of two
 
 const SET = [
@@ -30,7 +30,7 @@ const SET = [
   { k: "ctx", tip: "How much of the conversation it can see at once", core: true, g: "Speed and memory", label: "Context", words: "context length n_ctx tokens -c", log: true, min: 512, max: m => m.shape?.n_ctx_train || 32768, step: 256, snap: x => x < 4096 ? p2(x) : Math.round(x / 4096) * 4096,
     def: m => m.plan?.auto_ctx, fmt: v => kctx(v),
     cost: (v, m) => kvBytes(m, "k_per_token", kOf(m), v) + kvBytes(m, "v_per_token", m.settings?.kv_v || kOf(m), v) },
-  { k: "kv", tip: "Smaller types fit more context at a little accuracy", core: true, g: "Speed and memory", label: "Cache", words: "kv cache type k cache ctk cache-type-k quantize q8_0 q4_0 q5_1", list: KVT, def: () => "f16", fmt: (v, m) => (v || "f16") + (m.settings?.kv_v && m.settings.kv_v !== (v || "f16") ? " · V " + m.settings.kv_v : ""), },
+  { k: "kv", tip: "Smaller types fit more context at a little accuracy", core: true, g: "Speed and memory", label: "Cache", words: "kv cache type k cache ctk cache-type-k quantize q8_0 q4_0 q5_1", list: KVT, def: kOf, fmt: (v, m) => (v || kOf(m)) + (m.settings?.kv_v && m.settings.kv_v !== (v || "f16") ? " · V " + m.settings.kv_v : ""), },
   { k: "kv_v", tip: "Different K and V types run slower", g: "Speed and memory", label: "V cache", words: "kv cache type ctv cache-type-v quantize q8_0 q4_0 q5_1", list: KVT, def: kOf, fmt: (v, m) => v || kOf(m), cost: (v, m) => kvBytes(m, "v_per_token", v || kOf(m)), only: m => m.shape?.v_per_token },
   { k: "kv_gpu", tip: "Off frees VRAM and answers slower", g: "Speed and memory", label: "Cache on GPU", words: "kv offload nkvo no-kv-offload vram", choices: [null, false], fmt: v => onoff(v !== false) },
   { k: "ngl", tip: "Layers left off the GPU run on the CPU, slower", core: m => m.plan?.mode === "partial" || m.plan?.mode === "cpu", g: "Speed and memory", label: "GPU layers", words: "ngl offload n-gpu-layers vram", min: 0, max: nLayer, step: 1,
@@ -38,11 +38,11 @@ const SET = [
   { k: "n_cpu_moe", tip: "Expert weights of this many layers live in RAM", core: m => m.plan?.mode === "moe", g: "Speed and memory", label: "Experts on CPU", words: "moe n-cpu-moe cpu-moe experts layers offload", min: 0, max: nLayer, step: 1,
     def: m => m.plan?.n_cpu_moe || 0, fmt: (v, m) => v ? `${int(v)} of ${nLayer(m)} layers` : "none", only: isMoe },
   { k: "mmap", tip: "Off reads the whole file into RAM when loading", g: "Speed and memory", label: "Memory-map file", words: "mmap no-mmap load mode", choices: [null, false], fmt: v => onoff(v !== false) },
-  { k: "mlock", tip: "Keeps the system from swapping the model out", g: "Speed and memory", label: "Keep in RAM", words: "mlock keep model in memory swap", choices: [null, true], fmt: v => onoff(v === true) },
+  { k: "mlock", tip: "Keeps the system from swapping the model out", g: "Speed and memory", label: "Keep in RAM", words: "mlock keep model in memory swap", choices: [true, null], fmt: v => onoff(v === true) },
 
-  { k: "fa", tip: "Faster and lighter on memory where the GPU supports it", g: "Speed and memory", label: "Flash attention", words: "fa flash-attn", choices: [null, "on", "off"], fmt: (v, m) => !v && (m.settings?.kv_v || kOf(m)).startsWith("q") ? "on" : v || "auto" },
-  { k: "batch", tip: "Rarely worth changing; keep it at or above the physical batch", g: "Speed and memory", label: "Batch", words: "evaluation batch size n_batch -b prompt processing", log: true, min: 64, max: 8192, step: 1, snap: p2, def: m => embedB(m) || 2048, fmt: int },
-  { k: "ubatch", tip: "512 suits most; lower saves VRAM, higher reads long prompts faster", cost: (v, m) => ubCost(m) * (v ?? (embedB(m) || 512)) / 512, g: "Speed and memory", label: "Physical batch", words: "micro batch ubatch n_ubatch -ub", log: true, min: 32, max: m => m.settings?.batch || embedB(m) || 2048, step: 1, snap: p2, def: m => embedB(m) || 512, fmt: int },
+  { k: "fa", tip: "Faster and lighter on memory where the GPU supports it", g: "Speed and memory", label: "Flash attention", words: "fa flash-attn", choices: [null, "on", "off"], fmt: v => v || "auto" },
+  { k: "batch", tip: "How many prompt tokens are handed over at once; the GPU takes them a physical batch at a time", g: "Speed and memory", label: "Batch", words: "evaluation batch size n_batch -b prompt processing", log: true, min: 64, max: 8192, step: 1, snap: p2, def: m => embedB(m) || 2048, fmt: int },
+  { k: "ubatch", tip: "How many prompt tokens the GPU reads at once; bigger reads long prompts faster and takes more VRAM", cost: (v, m) => ubCost(m) * (v ?? (embedB(m) || 512)), g: "Speed and memory", label: "Physical batch", words: "micro batch ubatch n_ubatch -ub", log: true, min: 32, max: m => m.settings?.batch || embedB(m) || 2048, step: 1, snap: p2, def: m => embedB(m) || 512, fmt: int },
   { k: "vision", tip: "When needed loads it with the first picture and frees it after five quiet minutes", core: true, g: "Speed and memory", label: "Vision", words: "mmproj projector image picture multimodal see eyes",
     choices: [null, "auto", false], fmt: v => v == null ? "on" : v === "auto" ? "when needed" : "off", cost: (v, m) => v == null ? m.projector_bytes : 0, only: m => m.projector },
   { k: "get_vision", core: true, g: "Speed and memory", label: "Vision", words: "mmproj projector image picture multimodal see eyes download", get: true, fmt: () => "",
@@ -52,7 +52,7 @@ const SET = [
   { k: "args", tip: "Extra llama-server arguments", g: "Speed and memory", label: "Flags", words: "arguments command line cli extra llama-server", text: true, fmt: v => (v || []).join(" ") || "none" },
 ];
 // the compute buffer grows with the physical batch: logits for every token in it, plus activations
-const ubCost = m => ((["embed", "rerank"].includes(m.shape?.kind) ? 0 : m.shape?.n_vocab || 0) * 147 + (m.shape?.n_embd || 4096) * 20600)
+const ubCost = m => ((["embed", "rerank"].includes(m.shape?.kind) ? 30 : 56) * (m.shape?.n_embd || 4096) + 2 * (m.plan?.ctx || 4096))
   * (m.shape?.mtp && m.settings?.mtp !== false ? 1.8 : 1);
 const embedB = m => ["embed", "rerank"].includes(m.shape?.kind) ? Math.min(m.plan?.ctx || 8192, 8192) : 0;
 const settingsFor = m => SET.filter(d => (d.g !== "Answers" || m.shape?.kind === "chat") && (!d.only || d.only(m)));
@@ -108,7 +108,7 @@ function setRow(m, d) {
     // the options are chips: what you can pick is visible, one click picks it
     row.classList.add("seg");
     const cur = has ? s[d.k] : null, opts = d.seed ? [null, "fixed"] : d.choices;
-    const shownOn = d.k === "fa" && !cur && (s.kv_v || s.kv || "").startsWith("q") ? "on" : cur;   // quantized V needs it
+    const shownOn = d.k === "fa" && !cur && (s.kv_v || kOf(m)).startsWith("q") ? "on" : cur;   // quantized V needs it
     value.remove();
     row.append(h("span", { cls: "opts" }, ...opts.map(c => {
       const on = d.seed ? (c === null) === !has : c === shownOn;

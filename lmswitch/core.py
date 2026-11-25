@@ -192,8 +192,16 @@ class App:
         fork, why = self.pick_fork(shape, settings.get("fork"))
         moe_ok = not fork or fork.has_flag("--n-cpu-moe")
         auto = fit.auto_ctx(shape, hw, extra, settings)
+        gpu = lambda s, a: fit.plan(shape, settings.get("ctx") or a, hw, extra, moe_offload=moe_ok, s=s)["mode"] == "gpu"
+        if not settings.get("kv") and not settings.get("kv_v") and shape.get("kind") == "chat" and \
+                (auto < min(shape["n_ctx_train"], fit.AUTO_CTX_MAX) or not gpu(settings, auto)):
+            # short on VRAM: an 8-bit cache holds twice the context at practically the same answers
+            q8 = {**settings, "kv": "q8_0"}
+            a8 = fit.auto_ctx(shape, hw, extra, q8)
+            if a8 > auto or gpu(q8, a8) and not gpu(settings, auto):
+                settings, auto = q8, a8
         p = fit.plan(shape, settings.get("ctx") or auto, hw, extra, moe_offload=moe_ok, s=settings)
-        p["auto_ctx"] = auto
+        p["auto_ctx"], p["kv"] = auto, settings.get("kv") or "f16"
         shape = {k: v for k, v in shape.items() if k not in ("layer_bytes", "expert_bytes", "types")}
         return {"shape": shape, "plan": p, "fork": fork.name if fork else None, "fork_reason": why}
 
@@ -460,7 +468,8 @@ class Runner:
             # a whole input is embedded in one batch, so the batch is the longest input
             n = str(min(plan["ctx"], 8192))
             a += ["--rerank" if kind == "rerank" else "--embedding", "-b", n, "-ub", n]
-        k, v = s.get("kv"), s.get("kv_v") or s.get("kv")
+        k = s.get("kv") or (plan.get("kv") if plan.get("kv") != "f16" else None)   # the plan may pick 8-bit when VRAM is short
+        v = s.get("kv_v") or k
         if k and fork.has_flag("-ctk"):
             a += ["-ctk", k]
         if v and fork.has_flag("-ctv"):

@@ -25,3 +25,5 @@
 
 - llama.cpp's realtime endpoint keeps every appended audio sample in the conversation: `input_audio_buffer.clear` is a no-op and appending opens a user turn even while an answer is being generated. Stream only speech (with a short pre-roll), cancel the answer when the user talks over it, and hold audio until `response.done`, or the model hears its own voice and minutes of silence.
 - Model loads: plan from `hardware(fresh=True)` before stopping the old server (free VRAM already counts back what ours holds), so no sleep is needed for the driver to report freed memory. llama-server starts below normal priority and goes back to normal once healthy.
+
+- llama-server prints buffer sizes (`CUDA0 compute buffer size`) only at `-lv 4`. Measured 2026-11: the compute buffer is linear in ubatch, about 56 B x n_embd per token plus a 2 B x ctx f16 mask per token (flash attention on); MTP adds 0.8x. No vocab term, no constant. Re-measure if fit.py drifts from nvidia-smi.

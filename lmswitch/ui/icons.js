@@ -14,6 +14,7 @@ const ICONS = {
   left: "M14.5 6 8.5 12l6 6",
   right: "M9.5 6l6 6-6 6",
   x: "M6 6l12 12M18 6 6 18",
+  eject: "M12 5 5 14h14zM5 19h14",
   folder: "M3 6.5h6.5l2 2.5H21v10H3z",
 };
 function icon(name) {

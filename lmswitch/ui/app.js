@@ -183,6 +183,11 @@ function renderLib() {
   $("#send").disabled = !current() && !streaming;
 }
 
+// what a model can do beyond text, as small pills after its name; a "-mtp" file name becomes the MTP pill
+const MTP = /[-_.]mtp$/i, shown = id => id.replace(MTP, "");
+const badges = ({ vision, mtp, id }) => [!!vision && h("span", { cls: "badge", "data-tip": "Sees pictures" }, "vision"),
+  !!mtp && h("span", { cls: "badge", "data-tip": "Drafts ahead with its own head, for faster answers" }, "MTP")];
+
 // a download is a pill that fills with light as it arrives, like a slider filling to its value
 function dlPill(d, name) {
   const t = d.total ? d.done / d.total : 0, left = d.speed > 0 ? (d.total - d.done) / d.speed : 0;
@@ -205,7 +210,8 @@ function modelRow(m) {
   const row = h("div", { cls: "row" + (current() === m.id ? " on" : ""), style: "cursor:pointer",
     onclick: e => e.target.closest(".bar, .ctx, .eng, .x, .err, pre, .sets") || choose(m) },
     h("div", { cls: "top" },
-      h("span", { cls: "name", title: m.shape ? [m.shape.arch, size(m.shape.total_bytes), ...(m.caps || [])].join(" · ") : null, }, m.id),
+      h("span", { cls: "name", title: m.shape ? [m.id, m.shape.arch, size(m.shape.total_bytes)].join(" · ") : null, }, shown(m.id)),
+      badges({ vision: m.caps?.includes("image"), mtp: m.shape?.mtp, id: m.id }),
       eng),
     m.error ? h("div", { cls: "err" }, m.error) : p && fitBar({
       fixed: p.fixed, per: p.per_token, ctx: p.ctx, auto: !s.ctx, max: m.shape.n_ctx_train, loading,
@@ -216,6 +222,7 @@ function modelRow(m) {
       el.after(h("pre", {}, (await api("/api/server-log")).log)); busy++; setTimeout(() => busy--, 15000);
     } }, failed.split("\n")[0]),
     h("button", { cls: "x", title: "Delete", onclick: () => del(m) }, "×"),
+    loaded && h("button", { cls: "x u", title: "Unload", onclick: () => api("/api/unload", {}).then(() => refresh(true)).catch(fail) }, icon("eject")),
     h("button", { cls: "x f", title: "Show in folder", onclick: () => api(`/api/reveal?id=${enc(m.id)}`, {}).catch(fail) }, icon("folder")),
     openSet === m.id && current() === m.id && !m.error && h("div", { cls: "sets" }, setRows(m)));
   if (loaded) row.querySelector(".name").prepend(h("span", { cls: "dot", style: "display:inline-block;margin-right:8px;vertical-align:middle", title: "Loaded" }));
@@ -355,8 +362,9 @@ function showRepo(repo, body, models, proj, info) {
       h("div", { cls: "top" },
         g === best && h("span", { cls: "dot", title: "Best fit" }),
         h("span", { cls: "name", title: g.name, onclick: () => have ? choose(MODELS.find(m => m.id === g.name)) : download(repo, g, info) },
-          g.name.slice(prefix.length) || g.name),
-        h("span", { cls: "val" }, have ? "on disk" : size(g.size) + (proj.length ? " · vision" : ""))),
+          shown(g.name.slice(prefix.length) || g.name)),
+        badges({ vision: proj.length, mtp: MTP.test(g.name), id: g.name }),
+        h("span", { cls: "badge" + (have ? " have" : "") }, have ? "Downloaded" : size(g.size))),
       !g.projector && pl && fitBar({ fixed, per: pl.per_token, ctx: autoCtx(fixed) }));
   };
   const engine = info === null ? h("div", { cls: "fit" }, h("div", { cls: "bar busy" }))

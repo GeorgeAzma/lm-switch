@@ -198,9 +198,10 @@ KV_BYTES = {"f32": 4, "f16": 2, "bf16": 2, "q8_0": 34 / 32, "q5_1": 24 / 32, "q5
 
 
 def _compute_buf(shape, ctx, ubatch=512, fa=True):
-    u = ubatch / 512
-    vocab = 0 if shape.get("kind") in ("embed", "rerank") else shape["n_vocab"]
-    b = 25 * MB + u * (vocab * 147 + (shape.get("n_embd") or 4096) * 20600)
+    # measured on llama.cpp (Qwen3 0.6B, LFM2 3B, Qwen3.5 27B, EmbeddingGemma): linear in the batch,
+    # ~56 bytes per embedding width per token, plus the f16 attention mask of one batch against the context
+    per = 30 if shape.get("kind") in ("embed", "rerank") else 56
+    b = ubatch * (per * (shape.get("n_embd") or 4096) + 2 * ctx)
     if not fa:                                   # attention scores for one batch against the whole context
         b += ubatch * ctx * (shape.get("n_head") or 32) * 4
     return int(b)
@@ -230,7 +231,7 @@ def plan(shape, ctx, hw, extra_bytes=0, moe_offload=True, s=None):
     weights = shape["total_bytes"] + extra_bytes - shape.get("embd_cpu", 0)
     gpu_kv = kv if kv_gpu else 0
     need = weights + state + gpu_kv + compute + GPU_OVERHEAD
-    per_token = (kv_tok if kv_gpu else 0) + (0 if fa else ub * (shape.get("n_head") or 32) * 4)
+    per_token = (kv_tok if kv_gpu else 0) + ub * 2 * (1.8 if mtp else 1) + (0 if fa else ub * (shape.get("n_head") or 32) * 4)
     base = {"ctx": ctx, "vram_need": int(need), "kv_bytes": kv, "weights": weights,
             "vram_free": vram, "vram_total": hw["vram_total"], "ram_free": ram_free,
             "per_token": per_token, "fixed": int(need - per_token * ctx)}
