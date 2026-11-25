@@ -148,39 +148,48 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
 .view { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .view[hidden] { display: none; }
 
-/* settings: each row is its value */
-.sets { margin: 8px -4px 0; }
-.sets .section { padding: 8px 8px 2px; }
-.set { position: relative; display: flex; align-items: baseline; gap: 8px; padding: 5px 8px 6px; border-radius: 6px; font-size: 13px; user-select: none; flex-wrap: wrap; }
-.set:hover { background: var(--bg); }
-.set.num { cursor: ew-resize; }
-.set.click { cursor: pointer; }
-.set .lbl { flex: 1; }
-.set .val { font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; outline: none; }
-.set .val.mine { color: var(--ink); }
-.set .val[contenteditable="true"] { cursor: text; }
-.set .cost { font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
-/* the slider: a soft groove under the row, filled to the value, with a knob at its end.
-   The dot in the groove is the default. */
-.set.num { padding-bottom: 14px; }
-.set .track { position: absolute; left: 8px; right: 8px; bottom: 6px; height: 3px; border-radius: 2px; pointer-events: none;
-  background: color-mix(in srgb, var(--ink) 9%, transparent); }
-.set .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: color-mix(in srgb, var(--ink-2) 70%, transparent);
-  transition: width .14s cubic-bezier(.2, .8, .2, 1), background .14s; }
-.set:has(.val.mine) .fill { background: var(--accent); }
-.set .mark { position: absolute; top: 50%; width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px; border-radius: 50%; background: var(--ink-2); opacity: .7; }
-.set .knob { position: absolute; top: 50%; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%; background: var(--surface);
-  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--ink-2) 80%, transparent), 0 1px 3px #0003;
-  transform: scale(.75); transition: left .14s cubic-bezier(.2, .8, .2, 1), transform .14s, box-shadow .14s; }
-.set:has(.val.mine) .knob { box-shadow: 0 0 0 1.5px var(--accent), 0 1px 3px #0003; }
-.set:hover .knob { transform: scale(1); }
-.set.drag .knob { transform: scale(1.25); }
-.set.drag .fill, .set.drag .knob { transition: none; }
+/* settings: every setting is one rounded pill with its name inside. A slider's pill fills with light up to
+   its value (the text over the light turns dark); a choice shows its options as chips; text opens in place. */
+:root { --pill: color-mix(in srgb, var(--ink) 6%, transparent); --pill-hover: color-mix(in srgb, var(--ink) 9%, transparent);
+  --lit: #e1e1dc; --chip: #fff; --lit-ink: #1c1c1a; }
+@media (prefers-color-scheme: dark) { :root { --lit: #ecebe7; --chip: #ecebe7; } }
+.sets { margin: 4px -2px 0; }
+.sets .section { padding: 12px 4px 6px; }
+.set { position: relative; display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px; margin-bottom: 4px;
+  border-radius: 10px; background: var(--pill); font-size: 13px; user-select: none; transition: background .12s; }
+.set:hover { background: var(--pill-hover); }
+.set.num { cursor: ew-resize; overflow: hidden; }
+.set.click, .set .opts b { cursor: pointer; }
+.set .lbl { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.set .val { font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; outline: none; }
+.set .val.mine { color: var(--ink); font-weight: 600; }
+.set .val[contenteditable="true"] { cursor: text; color: var(--ink); }
+.set .cost { font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; opacity: .8; }
+/* the light: a copy of the row in dark ink, clipped to the value */
+.set .lit { font-style: normal; position: absolute; inset: 0; display: flex; align-items: center; gap: 8px; padding: 0 12px; pointer-events: none;
+  background: var(--lit); color: var(--lit-ink); clip-path: inset(0 100% 0 0 round 10px); transition: clip-path .16s cubic-bezier(.2, .8, .2, 1); }
+.set .lit .val, .set .lit .cost { color: var(--lit-ink); }
+.set .lit .val:not(.mine) { opacity: .6; }
+.set.drag .lit { transition: none; }
+.set.typing .lit { visibility: hidden; }
+/* the default, a small dot at the pill's foot */
+.set .mark { position: absolute; bottom: 3px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--ink-2); opacity: .55; pointer-events: none; z-index: 1; }
+/* choices: chips */
+.set .opts { display: flex; gap: 2px; margin-right: -8px; }
+.set .opts b { font-weight: 400; font-size: 12px; padding: 3px 9px; border-radius: 7px; color: var(--ink-2); transition: background .12s, color .12s; }
+.set .opts b:hover { color: var(--ink); }
+.set .opts b.on { background: var(--chip); color: var(--lit-ink); box-shadow: 0 1px 2px #0002; }
+.set .opts b.on.mine { font-weight: 600; }
+/* text opens in place */
+.set.text.open { flex-wrap: wrap; padding: 8px 12px 10px; }
+.set.text.open > .val { display: none; }
+.set textarea { flex-basis: 100%; resize: vertical; margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--surface); font-size: 13px; line-height: 1.5; }
+.more { display: block; margin: 2px 0 0; padding: 4px 4px; font-size: 12px; color: var(--ink-2); }
+.more:hover { color: var(--ink); }
 .sysline { margin: 0 0 8px; }
-.sysline .set { padding: 8px 12px; border-radius: 10px; }
+.sysline .set { min-height: 36px; }
 .sysline .set .lbl { flex: 0 0 auto; color: var(--ink-2); }
-.sysline .set .val { flex: 1; max-width: none; white-space: pre-wrap; text-align: left; }
-.set textarea { flex-basis: 100%; resize: vertical; padding: 6px 8px; border-radius: 6px; background: var(--surface); font-size: 13px; line-height: 1.5; }
+.sysline .set .val { flex: 1; max-width: none; text-align: left; }
 
 /* decide */
 .decide { overflow: auto; padding: 32px max(24px, calc(50% - 360px)); gap: 12px; }

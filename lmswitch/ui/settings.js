@@ -1,6 +1,7 @@
-// Model settings: each row is its value, with a slider under it over the whole range (the dot is the default).
-// Drag the row (Shift finer, no snapping), wheel over it, double-click to type, right-click for the default.
-// Choices change on click; long lists also scrub by drag or wheel.
+// Model settings, grouped by what you want: how it answers, and how it runs. Each group shows what most people
+// reach for (and anything you changed); the rest is under More, and everything is found by Ctrl+K.
+// A slider is a pill that fills with light up to its value: drag it (Shift finer, no snapping), wheel over it,
+// double-click to type, right-click for the default (the dot). Choices are chips; text opens in place.
 const samp = (m, k, d) => m.shape?.sampling?.[k] ?? d;
 const fixed2 = v => (+v).toFixed(2), int = v => String(Math.round(v));
 const onoff = v => v ? "on" : "off";
@@ -14,49 +15,55 @@ const kOf = m => m.settings?.kv || "f16";
 const p2 = x => 2 ** Math.round(Math.log2(x));     // snap to powers of two
 
 const SET = [
-  { k: "system", g: "Answers", label: "System prompt", words: "instructions persona prompt", text: true, fmt: v => v || "none" },
-  { k: "temperature", g: "Answers", label: "Temperature", words: "temp creativity randomness", min: 0, max: 2, step: .05, def: m => samp(m, "temp", .8), fmt: fixed2 },
+  { k: "system", core: true, g: "Answers", label: "System prompt", words: "instructions persona prompt", text: true, fmt: v => v || "none" },
+  { k: "temperature", core: true, g: "Answers", label: "Temperature", words: "temp creativity randomness", min: 0, max: 2, step: .05, def: m => samp(m, "temp", .8), fmt: fixed2 },
   { k: "top_p", g: "Answers", label: "Top P", words: "nucleus sampling", min: 0, max: 1, step: .01, def: m => samp(m, "top_p", .95), fmt: v => v >= 1 ? "off" : fixed2(v) },
   { k: "top_k", g: "Answers", label: "Top K", words: "sampling", log: true, min: 1, max: 200, step: 1, zero: "off", def: m => samp(m, "top_k", 40), fmt: v => v ? int(v) : "off" },
   { k: "min_p", g: "Answers", label: "Min P", words: "sampling", min: 0, max: .5, step: .01, def: m => samp(m, "min_p", .05), fmt: v => v ? fixed2(v) : "off" },
   { k: "repeat_penalty", g: "Answers", label: "Repeat penalty", words: "repetition", min: 1, max: 1.5, step: .01, def: m => samp(m, "penalty_repeat", 1), fmt: v => v > 1 ? fixed2(v) : "off" },
   { k: "presence_penalty", g: "Answers", label: "Presence penalty", words: "repetition topics", min: 0, max: 2, step: .05, def: () => 0, fmt: v => v ? fixed2(v) : "off" },
-  { k: "max_tokens", g: "Answers", label: "Max length", words: "max tokens limit n_predict response length", log: true, min: 256, max: m => m.plan?.ctx || 32768, step: 1, snap: p2, top: "∞", def: () => null, fmt: v => v == null ? "∞" : kctx(v) },
-  { k: "thinking", g: "Answers", label: "Thinking", words: "reasoning think enable_thinking", choices: [null, true, false], fmt: v => v == null ? "auto" : onoff(v), only: m => m.shape?.kind === "chat" },
+  { k: "max_tokens", core: true, g: "Answers", label: "Max length", words: "max tokens limit n_predict response length", log: true, min: 256, max: m => m.plan?.ctx || 32768, step: 1, snap: p2, top: "∞", def: () => null, fmt: v => v == null ? "∞" : kctx(v) },
+  { k: "thinking", core: true, g: "Answers", label: "Thinking", words: "reasoning think enable_thinking", choices: [null, true, false], fmt: v => v == null ? "auto" : onoff(v), only: m => m.shape?.kind === "chat" },
   { k: "thinking_budget", g: "Answers", label: "Thinking budget", words: "reasoning budget tokens", log: true, min: 128, max: 32768, step: 1, snap: p2, top: "∞", def: () => null, fmt: v => v == null ? "∞" : kctx(v), only: m => m.shape?.kind === "chat" && m.settings?.thinking !== false },
   { k: "seed", g: "Answers", label: "Seed", words: "random deterministic", seed: true, fmt: v => v == null ? "random" : int(v) },
 
-  { k: "ctx", g: "Memory", label: "Context", words: "context length n_ctx tokens -c", log: true, min: 512, max: m => m.shape?.n_ctx_train || 32768, step: 256, snap: x => x < 4096 ? p2(x) : Math.round(x / 4096) * 4096,
+  { k: "ctx", core: true, g: "Speed and memory", label: "Context", words: "context length n_ctx tokens -c", log: true, min: 512, max: m => m.shape?.n_ctx_train || 32768, step: 256, snap: x => x < 4096 ? p2(x) : Math.round(x / 4096) * 4096,
     def: m => m.plan?.auto_ctx, fmt: v => kctx(v),
     cost: (v, m) => kvBytes(m, "k_per_token", kOf(m), v) + kvBytes(m, "v_per_token", m.settings?.kv_v || kOf(m), v) },
-  { k: "kv", g: "Memory", label: "K cache", words: "kv cache type ctk cache-type-k quantize q8_0 q4_0 q5_1", list: KVT, def: () => "f16", fmt: v => v || "f16", cost: (v, m) => kvBytes(m, "k_per_token", v || "f16") },
-  { k: "kv_v", g: "Memory", label: "V cache", words: "kv cache type ctv cache-type-v quantize q8_0 q4_0 q5_1", list: KVT, def: kOf, fmt: (v, m) => v || kOf(m), cost: (v, m) => kvBytes(m, "v_per_token", v || kOf(m)), only: m => m.shape?.v_per_token },
-  { k: "kv_gpu", g: "Memory", label: "Cache on GPU", words: "kv offload nkvo no-kv-offload vram", choices: [null, false], fmt: v => onoff(v !== false) },
-  { k: "ngl", g: "Memory", label: "GPU layers", words: "ngl offload n-gpu-layers vram", min: 0, max: nLayer, step: 1,
+  { k: "kv", core: true, g: "Speed and memory", label: "Cache", words: "kv cache type k cache ctk cache-type-k quantize q8_0 q4_0 q5_1", list: KVT, def: () => "f16", fmt: (v, m) => (v || "f16") + (m.settings?.kv_v && m.settings.kv_v !== (v || "f16") ? " · V " + m.settings.kv_v : ""), },
+  { k: "kv_v", g: "Speed and memory", label: "V cache", words: "kv cache type ctv cache-type-v quantize q8_0 q4_0 q5_1", list: KVT, def: kOf, fmt: (v, m) => v || kOf(m), cost: (v, m) => kvBytes(m, "v_per_token", v || kOf(m)), only: m => m.shape?.v_per_token },
+  { k: "kv_gpu", g: "Speed and memory", label: "Cache on GPU", words: "kv offload nkvo no-kv-offload vram", choices: [null, false], fmt: v => onoff(v !== false) },
+  { k: "ngl", core: m => m.plan?.mode === "partial" || m.plan?.mode === "cpu", g: "Speed and memory", label: "GPU layers", words: "ngl offload n-gpu-layers vram", min: 0, max: nLayer, step: 1,
     def: m => m.plan?.mode === "gpu" || m.plan?.mode === "moe" ? nLayer(m) : m.plan?.ngl ?? 0, fmt: (v, m) => v >= nLayer(m) ? "all" : int(v) },
-  { k: "n_cpu_moe", g: "Memory", label: "Experts on CPU", words: "moe n-cpu-moe cpu-moe experts layers offload", min: 0, max: nLayer, step: 1,
+  { k: "n_cpu_moe", core: m => m.plan?.mode === "moe", g: "Speed and memory", label: "Experts on CPU", words: "moe n-cpu-moe cpu-moe experts layers offload", min: 0, max: nLayer, step: 1,
     def: m => m.plan?.n_cpu_moe || 0, fmt: (v, m) => v ? `${int(v)} of ${nLayer(m)} layers` : "none", only: isMoe },
-  { k: "mmap", g: "Memory", label: "Memory-map file", words: "mmap no-mmap load mode", choices: [null, false], fmt: v => onoff(v !== false) },
-  { k: "mlock", g: "Memory", label: "Keep in RAM", words: "mlock keep model in memory swap", choices: [null, true], fmt: v => onoff(v === true) },
+  { k: "mmap", g: "Speed and memory", label: "Memory-map file", words: "mmap no-mmap load mode", choices: [null, false], fmt: v => onoff(v !== false) },
+  { k: "mlock", g: "Speed and memory", label: "Keep in RAM", words: "mlock keep model in memory swap", choices: [null, true], fmt: v => onoff(v === true) },
 
-  { k: "fa", g: "Speed", label: "Flash attention", words: "fa flash-attn", choices: [null, "on", "off"], fmt: (v, m) => !v && (m.settings?.kv_v || kOf(m)).startsWith("q") ? "on" : v || "auto" },
-  { k: "batch", g: "Speed", label: "Batch", words: "evaluation batch size n_batch -b prompt processing", log: true, min: 64, max: 8192, step: 1, snap: p2, def: m => embedB(m) || 2048, fmt: int },
-  { k: "ubatch", g: "Speed", label: "Physical batch", words: "micro batch ubatch n_ubatch -ub", log: true, min: 32, max: m => m.settings?.batch || embedB(m) || 2048, step: 1, snap: p2, def: m => embedB(m) || 512, fmt: int },
-  { k: "threads", g: "Speed", label: "CPU threads", words: "threads cores -t", min: 1, max: cores, step: 1, def: () => Math.max(1, cores() / 2), fmt: int },
-  { k: "mtp", g: "Speed", label: "Draft with MTP", words: "speculative decoding multi-token prediction draft", choices: [null, false], fmt: v => onoff(v !== false), only: m => m.shape?.mtp },
-  { k: "args", g: "Speed", label: "Flags", words: "arguments command line cli extra llama-server", text: true, fmt: v => (v || []).join(" ") || "none" },
+  { k: "fa", g: "Speed and memory", label: "Flash attention", words: "fa flash-attn", choices: [null, "on", "off"], fmt: (v, m) => !v && (m.settings?.kv_v || kOf(m)).startsWith("q") ? "on" : v || "auto" },
+  { k: "batch", g: "Speed and memory", label: "Batch", words: "evaluation batch size n_batch -b prompt processing", log: true, min: 64, max: 8192, step: 1, snap: p2, def: m => embedB(m) || 2048, fmt: int },
+  { k: "ubatch", g: "Speed and memory", label: "Physical batch", words: "micro batch ubatch n_ubatch -ub", log: true, min: 32, max: m => m.settings?.batch || embedB(m) || 2048, step: 1, snap: p2, def: m => embedB(m) || 512, fmt: int },
+  { k: "threads", g: "Speed and memory", label: "CPU threads", words: "threads cores -t", min: 1, max: cores, step: 1, def: () => Math.max(1, cores() / 2), fmt: int },
+  { k: "mtp", g: "Speed and memory", label: "Draft with MTP", words: "speculative decoding multi-token prediction draft", choices: [null, false], fmt: v => onoff(v !== false), only: m => m.shape?.mtp },
+  { k: "args", g: "Speed and memory", label: "Flags", words: "arguments command line cli extra llama-server", text: true, fmt: v => (v || []).join(" ") || "none" },
 ];
 const embedB = m => ["embed", "rerank"].includes(m.shape?.kind) ? Math.min(m.plan?.ctx || 8192, 8192) : 0;
 const settingsFor = m => SET.filter(d => (d.g !== "Answers" || m.shape?.kind === "chat") && (!d.only || d.only(m)));
 const val = (d, m) => typeof d === "function" ? d(m) : d;
 
+const moreOpen = JSON.parse(localStorage.setMore || "{}");
 function setRows(m, filter) {
   const list = settingsFor(m).filter(d => !filter || matches(`${d.label} ${d.words || ""} ${d.k}`, filter));
+  if (filter) return list.map(d => setRow(m, d));
   const out = [];
-  let g = "";
-  for (const d of list) {
-    if (!filter && d.g !== g) { g = d.g; out.push(h("div", { cls: "section" }, g)); }
-    out.push(setRow(m, d));
+  for (const g of [...new Set(list.map(d => d.g))]) {
+    const ds = list.filter(d => d.g === g);
+    const shown = d => val(d.core, m) || m.settings?.[d.k] !== undefined;
+    const rest = ds.filter(d => !shown(d)), open = moreOpen[g];
+    out.push(h("div", { cls: "section" }, g), ...ds.filter(d => open || shown(d)).map(d => setRow(m, d)));
+    if (rest.length) out.push(h("button", { cls: "more", onclick: () => {
+      moreOpen[g] = !open; localStorage.setMore = JSON.stringify(moreOpen); libKey = ""; renderLib();
+    } }, open ? "Less" : "More"));
   }
   return out;
 }
@@ -78,19 +85,24 @@ function setRow(m, d) {
   };
   row.addEventListener("contextmenu", e => { e.preventDefault(); if (has) save(null); });
 
-  if (d.choices) {
-    row.classList.add("click");
-    row.onclick = () => { const i = d.choices.indexOf(has ? s[d.k] : null); save(d.choices[(i + 1) % d.choices.length]); };
+  if (d.choices || d.seed) {
+    // the options are chips: what you can pick is visible, one click picks it
+    row.classList.add("seg");
+    const cur = has ? s[d.k] : null, opts = d.seed ? [null, "fixed"] : d.choices;
+    const shownOn = d.k === "fa" && !cur && (s.kv_v || s.kv || "").startsWith("q") ? "on" : cur;   // quantized V needs it
+    value.remove();
+    row.append(h("span", { cls: "opts" }, ...opts.map(c => {
+      const on = d.seed ? (c === null) === !has : c === shownOn;
+      const b = h("b", { cls: (on ? "on" : "") + (on && has ? " mine" : ""),
+        onclick: () => save(d.seed ? (c === null ? null : has ? s.seed : Math.floor(Math.random() * 1e5)) : c) },
+        d.seed && c ? (has ? int(s.seed) : "fixed") : d.fmt(c, m));
+      // a fixed seed is typed with a double-click
+      if (d.seed && c) b.ondblclick = () => typeIn(b, s.seed, t => save(t === "" ? null : Math.max(0, Math.round(+t) || 0)), () => has ? int(s.seed) : "fixed");
+      return b;
+    })));
     return row;
   }
   if (d.text) return textRow(row, d, s, save);
-  if (d.seed) {
-    // random until you want a repeatable answer; the number is a double-click away
-    row.classList.add("click");
-    row.onclick = () => save(has ? null : Math.floor(Math.random() * 1e5));
-    row.addEventListener("dblclick", () => typeIn(value, v, t => save(t === "" ? null : Math.max(0, Math.round(+t) || 0)), () => d.fmt(v, m)));
-    return row;
-  }
 
   // a track over the whole range: t in [0, 1] is the position, values are snapped to sensible stops
   const list = d.list;
@@ -116,15 +128,18 @@ function setRow(m, d) {
     return x;
   };
   row.classList.add("num");
-  const track = h("i", { cls: "fill" }), mark = h("i", { cls: "mark" }), knob = h("i", { cls: "knob" });
-  row.append(h("i", { cls: "track" }, track, mark, knob));
+  // the light is a dark-ink copy of the row, clipped to the value, so the text reads on both sides
+  const lit = h("i", { cls: "lit" }, ...[...row.children].map(c => c.cloneNode(true))), mark = h("i", { cls: "mark" });
+  row.append(lit, mark);
   const paint = () => {
-    track.style.width = knob.style.left = (toT(v) * 100).toFixed(2) + "%";
-    mark.style.left = (toT(def) * 100).toFixed(2) + "%";
+    const t = toT(v);
+    lit.style.clipPath = t > 0 ? `inset(0 ${(100 - t * 100).toFixed(2)}% 0 0 round 10px)` : "inset(0 100% 0 0)";
+    mark.style.left = `clamp(8px, ${(toT(def) * 100).toFixed(2)}%, calc(100% - 8px))`;
     mark.hidden = def == null && !d.top;
   };
   paint();
-  const show = x => { v = x; value.textContent = d.fmt(x ?? def, m); value.classList.toggle("mine", keep(x) != null); paint(); price(x); };
+  const text = (cls, t, mine) => row.querySelectorAll("." + cls).forEach(e => { e.textContent = t; if (mine != null) e.classList.toggle("mine", mine); });
+  const show = x => { v = x; text("val", d.fmt(x ?? def, m), keep(x) != null); paint(); if (cost) text("cost", d.cost(x ?? def, m) ? size(d.cost(x ?? def, m)) : ""); };
   // landing on the default is the default again, not a copy of it
   const keep = x => x == null || def == null ? x : list ? (x === def ? null : x) : Math.abs(x - def) < d.step / 2 ? null : x;
 
@@ -161,12 +176,13 @@ function setRow(m, d) {
     clearTimeout(wt); wt = setTimeout(() => { wt = 0; busy--; save(keep(v)); }, 600);
   }, { passive: false });
   if (!list) row.addEventListener("dblclick", () => typeIn(value, v, t => {
+    row.classList.remove("typing");
     if (t === "") return save(null);
     if (/^(∞|inf|off|none|all)$/.test(t)) return save(t === "all" ? max : d.top ? null : d.zero ? 0 : null);
     const n = t.endsWith("k") ? parseFloat(t) * 1024 : parseFloat(t);
     if (isFinite(n)) save(keep(Math.max(d.zero ? 0 : min, Math.min(max, n))));
     else value.textContent = d.fmt(v, m);
-  }, () => d.fmt(v, m)));
+  }, () => (row.classList.remove("typing"), d.fmt(v, m))) || row.classList.add("typing"));
   return row;
 }
 
@@ -187,7 +203,7 @@ function textRow(row, d, s, save) {
   row.classList.add("click");
   row.onclick = e => {
     if (row.querySelector("textarea") || e.target.tagName === "TEXTAREA") return;
-    busy++;
+    busy++; row.classList.add("open");
     const ta = h("textarea", { rows: d.k === "system" ? 4 : 1, spellcheck: d.k === "system" ? "true" : "false" });
     ta.value = d.k === "args" ? (s.args || []).join(" ") : s[d.k] || "";
     row.append(ta); ta.focus();
@@ -196,7 +212,7 @@ function textRow(row, d, s, save) {
     const done = ok => {
       if (!ta.isConnected || ta._done) return;
       ta._done = true;
-      busy--; ta.remove();
+      busy--; ta.remove(); row.classList.remove("open");
       if (!ok) return;
       const t = ta.value.trim();
       const nv = d.k === "args" ? (t ? t.split(/\s+/) : null) : t || null;

@@ -21,16 +21,19 @@ One screen: the conversation fills the window, and a library rail lists models.
   Trash is emptied on the next start.
 - **Endpoint** sits at the bottom of the rail. Click it to copy the URL and see the setups for other tools.
 - **Settings** belong to the model: click the model you're already on and its settings open under its row,
-  grouped by intent ("Answers", "Memory", "Speed"). Each row is its value, with a slider under it (groove, fill, knob) over its
-  whole range; the dot in the groove is the default: drag it (Shift finer and unsnapped), turn the wheel over it, double-click to type,
-  right-click for the default. Values snap to sensible stops (powers of two for batches, a detent at the
-  default). Ranges are real: context up to the training length, max length up to the context (its end is ∞),
-  GPU layers up to the layer count (its end is "all"). Memory rows show what they cost (context, each cache half). Dragging back onto
-  the default makes it the default again. Rows that can't apply hide (thinking budget when thinking is off);
-  V follows K unless set. Choices change on click; long lists also scrub. Defaults come from the GGUF
-  (`general.sampling.*`) and the planner. Ctrl+K finds settings by name or by the words other apps use
-  (temp, ngl, ctk, ubatch, mmap, mlock…). Escape closes them. Load settings restart the server once the changes settle; answer settings are filled into
-  every request that leaves them out, so other clients get them too.
+  in two groups by intent, "Answers" (how it answers) and "Speed and memory" (how it runs). Each group shows
+  what people reach for (system prompt, temperature, length, thinking; context, cache) plus anything you
+  changed; the rest is under More (remembered), and Ctrl+K finds everything by name or by other apps' words
+  (temp, ngl, ctk, ubatch, mmap, mlock…). GPU layers and Experts on CPU join the short list when the model
+  doesn't fit and they matter.
+  Every setting is one rounded pill with its name inside. A slider's pill fills with light up to its value
+  (the text over the light turns dark, so it reads on both sides); the dot is the default. Drag it (Shift
+  finer and unsnapped), wheel over it, double-click to type, right-click for the default; dragging back onto
+  the default makes it the default again. Values snap to sensible stops and ranges are real (context to the
+  training length, max length to the context with ∞ at the end, GPU layers to "all"). Choices are chips;
+  text opens in place. Memory rows show what they cost. Rows that can't apply hide. Escape closes the
+  settings. Load settings restart the server once changes settle; answer settings are filled into every
+  request that leaves them out, so other clients get them too.
 - **System prompt** is also the first line of the conversation, edited in place; voice chats send it as
   the realtime session's instructions (default: speak to the user directly).
 
