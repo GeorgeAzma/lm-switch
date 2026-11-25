@@ -27,3 +27,5 @@
 - Model loads: plan from `hardware(fresh=True)` before stopping the old server (free VRAM already counts back what ours holds), so no sleep is needed for the driver to report freed memory. llama-server starts below normal priority and goes back to normal once healthy.
 
 - llama-server prints buffer sizes (`CUDA0 compute buffer size`) only at `-lv 4`. Measured 2026-11: the compute buffer is linear in ubatch, about 56 B x n_embd per token plus a 2 B x ctx f16 mask per token (flash attention on); MTP adds 0.8x. No vocab term, no constant. Re-measure if fit.py drifts from nvidia-smi.
+
+- Looped models (Inkling 2) report block_count = layer applications (48) but store fewer blocks (24); weights are placed per stored block, KV per application. llama.cpp `--n-cpu-moe N` moves the experts of the FIRST N layers. GGUFs converted before an arch is merged upstream can be dead files: compare the remote header before blaming the planner.

@@ -97,6 +97,7 @@ def describe(headers, total_size):
                     expert[i] += b
             else:
                 other += b
+    stored = max((i + 1 for i, b in enumerate(layer) if b), default=n_layer)
     scale = total_size / known if known else 1          # missing shards: assume same proportions
     layer = [int(x * scale) for x in layer]
     expert = [int(x * scale) for x in expert]
@@ -165,7 +166,9 @@ def describe(headers, total_size):
         "sampling": {k[17:]: v for k, v in meta.items() if k.startswith("general.sampling.")},
         "arch": arch,
         "name": meta.get("general.name"),
-        "n_layer": n_layer,
+        # weights are placed per stored block; a looped model (Inkling) runs some blocks more than once,
+        # so it reports more layers (block_count, which sizes the KV cache) than it stores
+        "n_layer": stored,
         "n_ctx_train": int(g("context_length", 4096) or 4096),
         "n_vocab": n_vocab,
         "n_embd": n_embd,
@@ -179,8 +182,8 @@ def describe(headers, total_size):
         "state_bytes": state,
         "embd_cpu": embd_cpu,
         "mtp": nextn,
-        "layer_bytes": layer,
-        "expert_bytes": expert,
+        "layer_bytes": layer[:stored],
+        "expert_bytes": expert[:stored],
         "other_bytes": other,
         "total_bytes": total_size,
         "moe": bool(g("expert_count", 0)),
@@ -249,7 +252,7 @@ def plan(shape, ctx, hw, extra_bytes=0, moe_offload=True, s=None):
         return {**base, "mode": "partial", "ngl": ngl, "n_cpu_moe": 0, "gpu_bytes": gpu_bytes,
                 "fits": gpu_bytes <= vram and weights - ngl * layer < ram_free}
     if cpu_moe is not None and shape["moe"]:
-        cpu_bytes = sum(shape["expert_bytes"][max(0, nl - cpu_moe):]) if cpu_moe else 0
+        cpu_bytes = sum(shape["expert_bytes"][:cpu_moe])        # --n-cpu-moe N: the first N layers
         return {**base, "mode": "moe" if cpu_moe else "gpu", "ngl": 999, "n_cpu_moe": cpu_moe,
                 "gpu_bytes": int(need - cpu_bytes), "fits": need - cpu_bytes <= vram and cpu_bytes < ram_free}
     if need <= vram:
@@ -261,12 +264,12 @@ def plan(shape, ctx, hw, extra_bytes=0, moe_offload=True, s=None):
         dense = weights + state - sum(shape["expert_bytes"])
         room = budget - dense - gpu_kv
         if room >= 0:
-            on, k = 0, 0
-            for e in shape["expert_bytes"]:
+            on, k = 0, 0                            # the GPU keeps the last layers' experts, the CPU the first
+            for e in reversed(shape["expert_bytes"]):
                 if on + e > room:
                     break
                 on, k = on + e, k + 1
-            cpu_bytes = sum(shape["expert_bytes"][k:])
+            cpu_bytes = sum(shape["expert_bytes"]) - on
             return {**base, "mode": "moe", "ngl": 999, "n_cpu_moe": nl - k,
                     "gpu_bytes": int(dense + gpu_kv + on + compute + GPU_OVERHEAD), "fits": cpu_bytes < ram_free}
     # dense: offload whole layers
