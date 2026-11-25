@@ -194,7 +194,7 @@ def make_handler(app: core.App):
                     self.wfile.flush()
                 conn.close()
             finally:
-                app.runner.release()
+                app.runner.release(port)
 
         def websocket(self, path, query):
             """/v1/realtime: after the handshake, bytes go both ways untouched."""
@@ -226,7 +226,7 @@ def make_handler(app: core.App):
             finally:
                 if up:
                     up.close()
-                app.runner.release()
+                app.runner.release(port)
                 self.close_connection = True
 
     return H

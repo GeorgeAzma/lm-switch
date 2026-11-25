@@ -367,8 +367,10 @@ class Runner:
             return next(iter(models))
         raise LookupError("no models downloaded yet")
 
-    def acquire(self, name):
-        """Ensure `name` is loaded; returns its port. Must be paired with release()."""
+    def acquire(self, name, pick=False):
+        """Ensure `name` is loaded; returns its port. Must be paired with release(port).
+        A pick (you chose a model) cuts off whatever the old server is doing, an open voice call included;
+        an API request waits for it to finish."""
         mid = self.resolve(name)
         self.want = mid                          # the newest ask wins: a load of another model gives way
         with self.cond:
@@ -377,7 +379,9 @@ class Runner:
                 if c and c["proc"].poll() is None and c["model"] == mid and \
                         c["sig"] == load_sig(self.app.cfg["models"].get(mid, {})):
                     break
-                if c and c["inflight"]:           # another model or old settings: let it finish
+                if pick and self.want != mid:     # you picked yet another model while this one waited
+                    raise Cancelled(mid)
+                if c and c["inflight"] and not pick:   # another model or old settings: let it finish
                     self.cond.wait()
                     continue
                 self._start(mid)
@@ -385,10 +389,11 @@ class Runner:
             self.current["inflight"] += 1
             return self.current["port"]
 
-    def release(self):
+    def release(self, port):
         with self.cond:
-            if self.current:
-                self.current["inflight"] -= 1
+            c = self.current
+            if c and c["port"] == port:          # a request to a server since replaced counts for nothing
+                c["inflight"] = max(0, c["inflight"] - 1)
             self.cond.notify_all()
 
     def load(self, mid):
@@ -397,8 +402,8 @@ class Runner:
         if self.app.cfg.get("last") != last:
             self.app.cfg["last"] = last            # loaded first next time the app starts
             self.app.save()
-        port = self.acquire(mid)
-        self.release()
+        port = self.acquire(mid, pick=True)
+        self.release(port)
         return port
 
     def stop(self):
