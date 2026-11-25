@@ -37,7 +37,7 @@ addEventListener("keydown", e => {
   const typing = e.target.closest("input, textarea, [contenteditable=true]");
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("#q").focus(); $("#q").select(); }
   else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z" && !typing && undos.length) { e.preventDefault(); runUndo(undos[undos.length - 1]); }
-  else if (e.key === "Escape") { if (!$("#pop").hidden) closePop(); else if (e.target === $("#q")) { $("#q").value = ""; search(); } }
+  else if (e.key === "Escape") { if (!$("#pop").hidden) closePop(); else if (e.target === $("#q")) { $("#q").value = ""; search(); } else if (openSet) { openSet = ""; renderLib(); } }
 });
 
 // ---------------------------------------------------------------- state

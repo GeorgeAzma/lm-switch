@@ -151,7 +151,7 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
 /* settings: each row is its value */
 .sets { margin: 8px -4px 0; }
 .sets .section { padding: 8px 8px 2px; }
-.set { position: relative; display: flex; align-items: baseline; gap: 8px; padding: 4px 8px; border-radius: 6px; font-size: 13px; user-select: none; flex-wrap: wrap; }
+.set { position: relative; display: flex; align-items: baseline; gap: 8px; padding: 5px 8px 6px; border-radius: 6px; font-size: 13px; user-select: none; flex-wrap: wrap; }
 .set:hover { background: var(--bg); }
 .set.num { cursor: ew-resize; }
 .set.click { cursor: pointer; }
@@ -159,12 +159,15 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
 .set .val { font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; outline: none; }
 .set .val.mine { color: var(--ink); }
 .set .val[contenteditable="true"] { cursor: text; }
-.set > :not(i) { position: relative; }
-/* the track: how far along its range the value is; the mark is the default */
-.set .track { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 6px; background: color-mix(in srgb, var(--ink) 8%, transparent); pointer-events: none; }
-.set:has(.val.mine) .track { background: color-mix(in srgb, var(--accent) 24%, transparent); }
-.set .mark { position: absolute; bottom: 3px; width: 2px; height: 6px; margin-left: -1px; border-radius: 1px; background: var(--ink-2); opacity: .5; pointer-events: none; }
-.set .mark:only-child, .set .mark[style*="left: 0"] { margin-left: 0; }
+.set .cost { font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+/* the track: a hairline along the row's foot. The fill is the value, the notch is the default */
+.set .track { position: absolute; left: 8px; right: 8px; bottom: 1px; height: 2px; border-radius: 1px; pointer-events: none; transition: background .12s; }
+.set:hover .track, .set.drag .track { background: var(--line); }
+.set .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 1px; background: var(--ink-2); opacity: .55; transition: width .12s ease-out; }
+.set.drag .fill { transition: none; }
+.set:has(.val.mine) .fill { background: var(--accent); opacity: 1; }
+.set .mark { position: absolute; top: -2px; width: 2px; height: 6px; margin-left: -1px; border-radius: 1px; background: var(--ink-2); opacity: 0; transition: opacity .12s; }
+.set:hover .mark, .set.drag .mark { opacity: .8; }
 .sysline { margin: 0 0 8px; }
 .sysline .set { padding: 8px 12px; border-radius: 10px; }
 .sysline .set .lbl { flex: 0 0 auto; color: var(--ink-2); }

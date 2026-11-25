@@ -9,7 +9,7 @@ const cores = () => navigator.hardwareConcurrency || 16;
 const KVT = ["f32", "bf16", "f16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl"];
 const KVB = { f32: 4, f16: 2, bf16: 2, q8_0: 34 / 32, q5_1: 24 / 32, q5_0: 22 / 32, q4_1: 20 / 32, q4_0: 18 / 32, iq4_nl: 18 / 32 };
 // what one half of the cache costs at this context, so the choice shows its price
-const kvSize = (m, half, t) => { const n = (m.shape?.[half] || 0) * KVB[t] / 2 * (m.plan?.ctx || 0); return n ? `${t}  ${size(n)}` : t; };
+const kvBytes = (m, half, t, ctx) => (m.shape?.[half] || 0) * KVB[t] / 2 * (ctx ?? m.plan?.ctx ?? 0);
 const kOf = m => m.settings?.kv || "f16";
 const p2 = x => 2 ** Math.round(Math.log2(x));     // snap to powers of two
 
@@ -23,13 +23,14 @@ const SET = [
   { k: "presence_penalty", g: "Answers", label: "Presence penalty", words: "repetition topics", min: 0, max: 2, step: .05, def: () => 0, fmt: v => v ? fixed2(v) : "off" },
   { k: "max_tokens", g: "Answers", label: "Max length", words: "max tokens limit n_predict response length", log: true, min: 256, max: m => m.plan?.ctx || 32768, step: 1, snap: p2, top: "∞", def: () => null, fmt: v => v == null ? "∞" : kctx(v) },
   { k: "thinking", g: "Answers", label: "Thinking", words: "reasoning think enable_thinking", choices: [null, true, false], fmt: v => v == null ? "auto" : onoff(v), only: m => m.shape?.kind === "chat" },
-  { k: "thinking_budget", g: "Answers", label: "Thinking budget", words: "reasoning budget tokens", log: true, min: 128, max: 32768, step: 1, snap: p2, top: "∞", def: () => null, fmt: v => v == null ? "∞" : kctx(v), only: m => m.shape?.kind === "chat" },
+  { k: "thinking_budget", g: "Answers", label: "Thinking budget", words: "reasoning budget tokens", log: true, min: 128, max: 32768, step: 1, snap: p2, top: "∞", def: () => null, fmt: v => v == null ? "∞" : kctx(v), only: m => m.shape?.kind === "chat" && m.settings?.thinking !== false },
   { k: "seed", g: "Answers", label: "Seed", words: "random deterministic", seed: true, fmt: v => v == null ? "random" : int(v) },
 
   { k: "ctx", g: "Memory", label: "Context", words: "context length n_ctx tokens -c", log: true, min: 512, max: m => m.shape?.n_ctx_train || 32768, step: 256, snap: x => x < 4096 ? p2(x) : Math.round(x / 4096) * 4096,
-    def: m => m.plan?.auto_ctx, fmt: v => kctx(v) },
-  { k: "kv", g: "Memory", label: "K cache", words: "kv cache type ctk cache-type-k quantize q8_0 q4_0 q5_1", list: KVT, def: () => "f16", fmt: (v, m) => kvSize(m, "k_per_token", v || "f16") },
-  { k: "kv_v", g: "Memory", label: "V cache", words: "kv cache type ctv cache-type-v quantize q8_0 q4_0 q5_1", list: KVT, def: kOf, fmt: (v, m) => kvSize(m, "v_per_token", v || kOf(m)), only: m => m.shape?.v_per_token },
+    def: m => m.plan?.auto_ctx, fmt: v => kctx(v),
+    cost: (v, m) => kvBytes(m, "k_per_token", kOf(m), v) + kvBytes(m, "v_per_token", m.settings?.kv_v || kOf(m), v) },
+  { k: "kv", g: "Memory", label: "K cache", words: "kv cache type ctk cache-type-k quantize q8_0 q4_0 q5_1", list: KVT, def: () => "f16", fmt: v => v || "f16", cost: (v, m) => kvBytes(m, "k_per_token", v || "f16") },
+  { k: "kv_v", g: "Memory", label: "V cache", words: "kv cache type ctv cache-type-v quantize q8_0 q4_0 q5_1", list: KVT, def: kOf, fmt: (v, m) => v || kOf(m), cost: (v, m) => kvBytes(m, "v_per_token", v || kOf(m)), only: m => m.shape?.v_per_token },
   { k: "kv_gpu", g: "Memory", label: "Cache on GPU", words: "kv offload nkvo no-kv-offload vram", choices: [null, false], fmt: v => onoff(v !== false) },
   { k: "ngl", g: "Memory", label: "GPU layers", words: "ngl offload n-gpu-layers vram", min: 0, max: nLayer, step: 1,
     def: m => m.plan?.mode === "gpu" || m.plan?.mode === "moe" ? nLayer(m) : m.plan?.ngl ?? 0, fmt: (v, m) => v >= nLayer(m) ? "all" : int(v) },
@@ -66,7 +67,11 @@ function setRow(m, d) {
   const def = d.def ? d.def(m) : null;
   let v = has ? s[d.k] : def;
   const value = h("span", { cls: "val" + (has ? " mine" : "") }, d.fmt(v, m));
-  const row = h("div", { cls: "set", "data-k": d.k }, h("span", { cls: "lbl" }, d.label), value);
+  // what a memory setting costs, next to it, so the choice shows its price
+  const cost = d.cost && h("span", { cls: "cost" });
+  const price = x => { if (cost) { const b = d.cost(x ?? def, m); cost.textContent = b ? size(b) : ""; } };
+  price(v);
+  const row = h("div", { cls: "set", "data-k": d.k }, h("span", { cls: "lbl" }, d.label), cost, value);
   const save = nv => {
     if (has ? nv === s[d.k] : nv == null) return;
     setModel(m, { [d.k]: nv }, `${d.label} ${d.fmt(nv ?? def, m)}`);
@@ -111,20 +116,21 @@ function setRow(m, d) {
     return x;
   };
   row.classList.add("num");
-  const track = h("i", { cls: "track" }), mark = h("i", { cls: "mark" });
-  row.prepend(track, mark);
+  const track = h("i", { cls: "fill" }), mark = h("i", { cls: "mark" });
+  row.append(h("i", { cls: "track" }, track, mark));
   const paint = () => {
     track.style.width = (toT(v) * 100).toFixed(2) + "%";
     mark.style.left = (toT(def) * 100).toFixed(2) + "%";
     mark.hidden = def == null && !d.top;
   };
   paint();
-  const show = x => { v = x; value.textContent = d.fmt(x ?? def, m); value.classList.add("mine"); paint(); };
-  const keep = x => x === def && !has ? null : x;      // landing on the default keeps it "default"
+  const show = x => { v = x; value.textContent = d.fmt(x ?? def, m); value.classList.toggle("mine", keep(x) != null); paint(); price(x); };
+  // landing on the default is the default again, not a copy of it
+  const keep = x => x == null || def == null ? x : list ? (x === def ? null : x) : Math.abs(x - def) < d.step / 2 ? null : x;
 
   row.addEventListener("pointerdown", e => {
     if (e.button !== 0 || value.isContentEditable) return;
-    e.preventDefault(); busy++;
+    e.preventDefault(); busy++; row.classList.add("drag");
     const x0 = e.clientX, t0 = toT(v), w = row.offsetWidth;
     let moved = false;
     const move = ev => {
@@ -133,9 +139,9 @@ function setRow(m, d) {
       if (moved) show(fromT(t0 + (ev.clientX - x0) / w * (ev.shiftKey ? .2 : 1), ev.shiftKey));
     };
     const up = () => {
-      removeEventListener("pointermove", move); removeEventListener("pointerup", up); busy--;
+      removeEventListener("pointermove", move); removeEventListener("pointerup", up); busy--; row.classList.remove("drag");
       if (moved) save(keep(v));
-      else if (list) save(list[(list.indexOf(v ?? def) + 1) % list.length]);
+      else if (list) save(keep(list[(list.indexOf(v ?? def) + 1) % list.length]));
     };
     addEventListener("pointermove", move); addEventListener("pointerup", up);
   });
@@ -154,9 +160,8 @@ function setRow(m, d) {
     show(x);
     clearTimeout(wt); wt = setTimeout(() => { wt = 0; busy--; save(keep(v)); }, 600);
   }, { passive: false });
-  row.addEventListener("dblclick", () => typeIn(value, v, t => {
+  if (!list) row.addEventListener("dblclick", () => typeIn(value, v, t => {
     if (t === "") return save(null);
-    if (list) return list.includes(t) ? save(t) : (value.textContent = d.fmt(v, m));
     if (/^(∞|inf|off|none|all)$/.test(t)) return save(t === "all" ? max : d.top ? null : d.zero ? 0 : null);
     const n = t.endsWith("k") ? parseFloat(t) * 1024 : parseFloat(t);
     if (isFinite(n)) save(keep(Math.max(d.zero ? 0 : min, Math.min(max, n))));

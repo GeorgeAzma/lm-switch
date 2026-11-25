@@ -255,7 +255,16 @@ class App:
         self.save()
         cur = self.runner.current
         if cur and cur["model"] == mid and cur["sig"] != load_sig(self.cfg["models"].get(mid, {})):
-            threading.Thread(target=lambda: _quiet(self.runner.load, mid), daemon=True).start()
+            # a few quick changes restart the model once, after they settle
+            if getattr(self, "_reload", None):
+                self._reload.cancel()
+            def again():
+                c = self.runner.current
+                if c and c["model"] == mid and c["sig"] != load_sig(self.cfg["models"].get(mid, {})):
+                    _quiet(self.runner.load, mid)
+            self._reload = threading.Timer(1.2, again)
+            self._reload.daemon = True
+            self._reload.start()
 
     def request_defaults(self, mid, path, body):
         """Fill the model's request settings into a request that doesn't set them itself."""
