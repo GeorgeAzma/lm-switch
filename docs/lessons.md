@@ -29,3 +29,5 @@
 - llama-server prints buffer sizes (`CUDA0 compute buffer size`) only at `-lv 4`. Measured 2026-11: the compute buffer is linear in ubatch, about 56 B x n_embd per token plus a 2 B x ctx f16 mask per token (flash attention on); MTP adds 0.8x. No vocab term, no constant. Re-measure if fit.py drifts from nvidia-smi.
 
 - Looped models (Inkling 2) report block_count = layer applications (48) but store fewer blocks (24); weights are placed per stored block, KV per application. llama.cpp `--n-cpu-moe N` moves the experts of the FIRST N layers. GGUFs converted before an arch is merged upstream can be dead files: compare the remote header before blaming the planner.
+
+- SenseNova-Loop-9B on the OpenSenseNova fork: MTP drafting makes it ~2.5x slower (5.6 vs 14 tok/s, 50% of drafts kept), and in the app it decayed to ~1 tok/s over a reply. Turned off per model. Speculation is not free on new forks; measure tok/s with and without before trusting it. Killing llama-server by image name also kills the app's server: kill your own PID.
