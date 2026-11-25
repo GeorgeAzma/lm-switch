@@ -208,6 +208,7 @@ function modelRow(m) {
   const building = !m.fork && S.forks.find(f => f.status === "working");
   const eng = m.fork ? h("span", { cls: "eng", onclick: e => enginePop(e, m) }, m.fork)
     : building ? h("span", { cls: "eng", onclick: e => enginePop(e, m) }, `building ${building.name}` + (building.progress != null ? ` ${Math.round(building.progress * 100)}%` : ""))
+    : m.suggest_fork ? h("span", { cls: "eng bad", title: m.suggest_fork.url, onclick: e => { e.stopPropagation(); addFork(m.suggest_fork.url); } }, `get ${m.suggest_fork.name}`)
     : h("span", { cls: "eng bad", title: m.fork_reason, onclick: e => enginePop(e, m) }, "no engine");
   const row = h("div", { cls: "row" + (current() === m.id ? " on" : ""), style: "cursor:pointer",
     onclick: e => e.target.closest(".bar, .ctx, .eng, .x, .err, pre, .sets") || choose(m) },
@@ -265,6 +266,10 @@ function openPop(anchor, ...kids) {
 function closePop() { const p = $("#pop"); if (p._open) { p._open = false; busy--; } p.hidden = true; renderLib(); }
 addEventListener("pointerdown", e => { if (!$("#pop").hidden && !e.target.closest("#pop, .eng, .endpoint")) closePop(); });
 
+const GIT = /^(?:https?:\/\/)?(?:www\.)?(github\.com|gitlab\.com|codeberg\.org)\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i;
+const addFork = url => { const g = url.match(GIT); url = g ? `https://${g[1]}/${g[2]}/${g[3]}` : url;
+  return api("/api/forks", { url }).then(() => { toast(`Building ${g ? g[2] + "/" + g[3] : url}`); refresh(true); }).catch(fail); };
+
 function enginePop(e, m) {
   e.stopPropagation();
   const pin = m.settings?.fork || null;
@@ -288,7 +293,8 @@ function enginePop(e, m) {
         if (!token) return; closePop();
         const undo = () => api("/api/restore", { token }); did(undo); toast(`Removed ${f.name}`, undo); refresh(true);
       } }, "×"))),
-    log, h("hr"), flags);
+    log, h("hr"), h("input", { placeholder: "Add engine from git URL", spellcheck: "false",
+      onkeydown: ev => { if (ev.key === "Enter" && GIT.test(ev.target.value.trim())) { closePop(); addFork(ev.target.value.trim()); } } }), flags);
 }
 
 $("#endpoint").onclick = e => {
@@ -316,9 +322,8 @@ async function search() {
   if (git) {
     const url = `https://${git[1]}/${git[2]}/${git[3]}`;
     return hub.replaceChildren(h("div", { cls: "section" }, "Engine"), h("div", { cls: "row" },
-      h("div", { cls: "top" }, h("span", { cls: "name", onclick: () => api("/api/forks", { url }).then(() => {
-        $("#q").value = ""; hub.replaceChildren(); toast(`Building ${git[2]}/${git[3]}`); refresh(true);
-      }).catch(fail) }, `Add ${git[2]}/${git[3]}`))));
+      h("div", { cls: "top" }, h("span", { cls: "name", onclick: () => addFork(url).then(() => { $("#q").value = ""; hub.replaceChildren(); }) },
+        `Add ${git[2]}/${git[3]}`))));
   }
   hub.replaceChildren(h("div", { cls: "section" }, "Hugging Face"), h("div", { cls: "row" }, h("div", { cls: "fit" }, h("div", { cls: "bar busy" }))));
   const repos = await api(`/api/hf/search?q=${enc(text)}`).catch(e => (fail(e), []));

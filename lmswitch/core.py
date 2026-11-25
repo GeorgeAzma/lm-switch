@@ -510,6 +510,10 @@ class Runner:
             if "error" in info:
                 raise RuntimeError(info["error"])
             fork = self.app.forks.get(info["fork"])
+            if not fork and info.get("suggest_fork"):        # the card names an engine: get it now
+                sug = info["suggest_fork"]
+                self.app.add_fork(sug["name"], sug["url"])
+                raise RuntimeError(f"building {sug['name']}, it loads once that's done")
             if not fork:
                 raise RuntimeError(info["fork_reason"])
             plan, s = info["plan"], info["settings"]
