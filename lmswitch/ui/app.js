@@ -187,7 +187,7 @@ function renderLib() {
 const MTP = /[-_.]mtp$/i, shown = id => id.replace(MTP, "");
 // the drafter to fetch with a model: the current 8-bit one (as gguf.pick_drafter)
 const pickDraft = groups => { const d = (groups || []).filter(g => g.drafter); const ok = d.filter(g => !/[-_.]old/i.test(g.name)); return (ok.length ? ok : d).sort((a, b) => !/q8/i.test(a.name) - !/q8/i.test(b.name) || a.name.length - b.name.length)[0]; };
-const badges = ({ vision, mtp, draft, id }) => [!!draft && h("span", { cls: "badge", "data-tip": "A small drafter guesses ahead and the model checks it, for faster answers" }, "DSpark"),!!vision && h("span", { cls: "badge", "data-tip": "Sees pictures" }, "vision"),
+const badges = ({ moe, vision, mtp, draft, id }) => [!!moe && h("span", { cls: "badge", "data-tip": "Only a few experts work on each word, so it runs fast for its size" }, "MoE"), !!draft && h("span", { cls: "badge", "data-tip": "A small drafter guesses ahead and the model checks it, for faster answers" }, "DSpark"),!!vision && h("span", { cls: "badge", "data-tip": "Sees pictures" }, "vision"),
   !!mtp && h("span", { cls: "badge", "data-tip": "Drafts ahead with its own head, for faster answers" }, "MTP")];
 
 // a download is a pill that fills with light as it arrives, like a slider filling to its value
@@ -210,11 +210,11 @@ function modelRow(m) {
     : building ? h("span", { cls: "eng", onclick: e => enginePop(e, m) }, `building ${building.name}` + (building.progress != null ? ` ${Math.round(building.progress * 100)}%` : ""))
     : m.suggest_fork ? h("span", { cls: "eng bad", title: m.suggest_fork.url, onclick: e => { e.stopPropagation(); addFork(m.suggest_fork.url); } }, `get ${m.suggest_fork.name}`)
     : h("span", { cls: "eng bad", title: m.fork_reason, onclick: e => enginePop(e, m) }, "no engine");
-  const row = h("div", { cls: "row" + (current() === m.id ? " on" : ""), style: "cursor:pointer",
+  const row = h("div", { cls: "row" + (current() === m.id ? " on" : "") + (loaded ? " loaded" : ""), style: "cursor:pointer",
     onclick: e => e.target.closest(".bar, .ctx, .eng, .x, .err, pre, .sets") || choose(m) },
     h("div", { cls: "top" },
       h("span", { cls: "name", title: m.shape ? [m.id, m.shape.arch, size(m.shape.total_bytes)].join(" · ") : null, }, shown(m.id)),
-      badges({ vision: m.caps?.includes("image"), mtp: m.shape?.mtp && !m.drafter, draft: m.drafter, id: m.id }),
+      badges({ moe: m.shape?.moe, vision: m.caps?.includes("image"), mtp: m.shape?.mtp && !m.drafter, draft: m.drafter, id: m.id }),
       eng),
     m.error ? h("div", { cls: "err" }, m.error) : p && fitBar({
       fixed: p.fixed, per: p.per_token, ctx: p.ctx, auto: !s.ctx, max: m.shape.n_ctx_train, loading,
@@ -370,7 +370,7 @@ function showRepo(repo, body, models, proj, info) {
         g === best && h("span", { cls: "dot", title: "Best fit" }),
         h("span", { cls: "name", title: g.name, onclick: () => have ? choose(MODELS.find(m => m.id === g.name)) : download(repo, g, info) },
           shown(g.name.slice(prefix.length) || g.name)),
-        badges({ vision: proj.length, mtp: MTP.test(g.name), draft: pickDraft(repoGroups[repo]), id: g.name }),
+        badges({ moe: info?.shape?.moe, vision: proj.length, mtp: MTP.test(g.name), draft: pickDraft(repoGroups[repo]), id: g.name }),
         h("span", { cls: "badge" + (have ? " have" : "") }, have ? "Downloaded" : size(g.size))),
       !g.projector && pl && fitBar({ fixed, per: pl.per_token, ctx: autoCtx(fixed) }));
   };

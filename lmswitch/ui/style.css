@@ -48,7 +48,8 @@ code, pre, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospa
 .row .x.f .icon { width: 14px; height: 14px; }
 .row > .set.dl { margin: 0 24px 0 0; }
 .set.dl .lit { transition: clip-path .9s linear; }
-.row:hover .top .eng { margin-right: 20px; }
+.row:has(> .x.f):hover .top > :last-child { margin-right: 44px; }          /* room for the folder and delete buttons */
+.row.loaded:hover .top > :last-child { margin-right: 66px; }   /* and unload */
 .row .err { font-size: 12px; color: var(--bad); margin-top: 4px; cursor: pointer; white-space: pre-wrap; }
 .row pre { font-size: 11px; max-height: 240px; overflow: auto; background: var(--bg); padding: 8px; border-radius: 6px; white-space: pre-wrap; word-break: break-all; }
 .row .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; align-self: center; }
