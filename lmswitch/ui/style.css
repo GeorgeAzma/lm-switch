@@ -151,8 +151,9 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
 /* settings: every setting is one rounded pill with its name inside. A slider's pill fills with light up to
    its value (the text over the light turns dark); a choice shows its options as chips; text opens in place. */
 :root { --pill: color-mix(in srgb, var(--ink) 6%, transparent); --pill-hover: color-mix(in srgb, var(--ink) 9%, transparent);
-  --lit: #e1e1dc; --chip: #fff; --lit-ink: #1c1c1a; }
-@media (prefers-color-scheme: dark) { :root { --lit: #ecebe7; --chip: #ecebe7; } }
+  --lit: color-mix(in srgb, var(--ink) 9%, transparent); --lit-mine: color-mix(in srgb, var(--ink) 15%, transparent);
+  --chip: #fff; }
+@media (prefers-color-scheme: dark) { :root { --lit: #ffffff1a; --lit-mine: #ffffff2b; --chip: #ffffff26; } }
 .sets { margin: 4px -2px 0; }
 .sets .section { padding: 12px 4px 6px; }
 .set { position: relative; display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px; margin-bottom: 4px;
@@ -167,9 +168,11 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
 .set .cost { font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; opacity: .8; }
 /* the light: a copy of the row in dark ink, clipped to the value */
 .set .lit { font-style: normal; position: absolute; inset: 0; display: flex; align-items: center; gap: 8px; padding: 0 12px; pointer-events: none;
-  background: var(--lit); color: var(--lit-ink); clip-path: inset(0 100% 0 0 round 10px); transition: clip-path .16s cubic-bezier(.2, .8, .2, 1); }
-.set .lit .val, .set .lit .cost { color: var(--lit-ink); }
-.set .lit .val:not(.mine) { opacity: .6; }
+  background: var(--lit); clip-path: inset(0 100% 0 0 round 10px); transition: clip-path .16s cubic-bezier(.2, .8, .2, 1); }
+.set .lit > * { visibility: hidden; }
+.set:has(.val.mine) .lit { background: var(--lit-mine); }
+/* clicked: the wheel and the arrow keys now move this one */
+.set.held { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ink) 28%, transparent); }
 .set.drag .lit { transition: none; }
 .set.typing .lit { visibility: hidden; }
 /* the default, a small dot at the pill's foot */
@@ -178,7 +181,7 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
 .set .opts { display: flex; gap: 2px; margin-right: -8px; }
 .set .opts b { font-weight: 400; font-size: 12px; padding: 3px 9px; border-radius: 7px; color: var(--ink-2); transition: background .12s, color .12s; }
 .set .opts b:hover { color: var(--ink); }
-.set .opts b.on { background: var(--chip); color: var(--lit-ink); box-shadow: 0 1px 2px #0002; }
+.set .opts b.on { background: var(--chip); color: var(--ink); box-shadow: 0 1px 2px #0002; }
 .set .opts b.on.mine { font-weight: 600; }
 /* text opens in place */
 .set.text.open { flex-wrap: wrap; padding: 8px 12px 10px; }
@@ -250,3 +253,10 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
 .toast button { color: var(--accent); font-weight: 600; }
 #voice.on { color: var(--accent); background: var(--accent-soft); }
 #voice.on .icon { transform: scaleY(calc(.6 + var(--lvl, 0) * .8)); transition: transform .08s; }
+
+/* tooltip: a small frosted bubble, one line a person would say */
+#tip { position: fixed; z-index: 100; max-width: 260px; padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 1.4;
+  color: var(--ink); background: color-mix(in srgb, var(--surface) 94%, transparent); backdrop-filter: blur(16px) saturate(1.4);
+  border: 1px solid var(--line); box-shadow: 0 4px 16px #0000002e; pointer-events: none; opacity: 0; transform: translateY(-2px);
+  transition: opacity .12s, transform .12s; }
+#tip.on { opacity: 1; transform: none; }

@@ -10,6 +10,31 @@ const h = (tag, attrs = {}, ...kids) => {
   for (const k of kids.flat(9)) if (k != null && k !== false) el.append(k.nodeType ? k : String(k));
   return el;
 };
+// tooltips: one quiet bubble for every title in the page, after a short rest; once one is showing,
+// moving to the next control shows its tip at once
+const tipEl = h("div", { id: "tip", role: "tooltip" });
+document.body.append(tipEl);
+let tipFor = null, tipT = 0, tipWarm = 0;
+const tipHide = () => { clearTimeout(tipT); tipFor = null; if (tipEl.classList.contains("on")) tipWarm = performance.now(); tipEl.classList.remove("on"); };
+addEventListener("pointerover", e => {
+  const el = e.target.closest?.("[title], [data-tip]");
+  if (el === tipFor) return;
+  tipHide();
+  if (!el || e.pointerType === "touch") return;
+  if (el.title) { el.dataset.tip = el.title; el.removeAttribute("title"); }
+  if (!el.dataset.tip) return;
+  tipFor = el;
+  tipT = setTimeout(() => {
+    if (tipFor !== el || busy || !el.isConnected) return;
+    tipEl.textContent = el.dataset.tip;
+    const r = el.getBoundingClientRect(), w = tipEl.offsetWidth, hh = tipEl.offsetHeight;
+    const x = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2));
+    const below = r.bottom + 6 + hh < innerHeight;
+    tipEl.style.left = x + "px"; tipEl.style.top = (below ? r.bottom + 6 : r.top - hh - 6) + "px";
+    tipEl.classList.add("on");
+  }, performance.now() - tipWarm < 400 ? 0 : 550);
+});
+for (const ev of ["pointerdown", "wheel", "keydown", "blur"]) addEventListener(ev, tipHide, { capture: true, passive: true });
 const GB = 2 ** 30;
 const size = b => b >= GB ? (b / GB).toFixed(1) + " GB" : Math.round(b / 2 ** 20) + " MB";
 const kctx = n => n >= 1024 ? Math.round(n / 1024) + "k" : String(n);
