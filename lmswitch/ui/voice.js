@@ -1,4 +1,4 @@
-// Talk with the model: the mic streams to /v1/realtime, a pause ends your turn, the answer is
+// Talk with the model: your speech streams to /v1/realtime, a pause ends your turn, the answer is
 // spoken back, and talking over it stops it. The words land in the conversation as usual.
 let V = null;
 $("#voice").onclick = () => V ? voiceOff() : voiceOn();
@@ -9,7 +9,8 @@ async function voiceOn() {
     const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
     const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/v1/realtime?model=${enc(model)}`);
     const ac = new AudioContext();
-    V = { ws, mic, ac, inRate: 16000, outRate: 24000, playAt: 0, sources: [], speaking: false, quiet: 0, heard: 0, floor: .005,
+    V = { ws, mic, ac, inRate: 16000, outRate: 24000, playAt: 0, sources: [], floor: .005,
+      heard: 0, quiet: 0, voiced: 0, cand: false, speaking: false, pre: [], held: [], responding: false, endPending: false,
       duplex: false, user: null, bot: null };
     $("#voice").classList.add("on"); $("#voice").title = "End";
     ws.onmessage = e => onEvent(JSON.parse(e.data));
@@ -25,22 +26,29 @@ async function voiceOn() {
     const src = ac.createMediaStreamSource(mic), proc = ac.createScriptProcessor(2048, 1, 1);
     src.connect(proc); proc.connect(ac.destination);
     V.proc = proc;
+    // Only your speech is sent: everything sent stays in the conversation for good, so silence and the
+    // model's own voice coming back through the mic would fill it and confuse it.
     proc.onaudioprocess = e => {
       if (!V || ws.readyState !== 1) return;
-      const x = e.inputBuffer.getChannelData(0);
+      const x = e.inputBuffer.getChannelData(0), dur = x.length / ac.sampleRate;
       let rms = 0; for (const s of x) rms += s * s; rms = Math.sqrt(rms / x.length);
-      // energy voice detection against a slowly adapting noise floor
-      const loud = rms > Math.max(.012, V.floor * 3);
-      if (!loud) V.floor = V.floor * .98 + rms * .02;
       $("#voice").style.setProperty("--lvl", Math.min(1, rms * 12).toFixed(2));
+      const pcm = resample(x, ac.sampleRate, V.inRate);
+      if (V.duplex) return send({ type: "input_audio_buffer.append", audio: pcm16(pcm) });
+      // energy voice detection against a slowly adapting noise floor, stricter while the model talks
+      const loud = rms > Math.max(.012, V.floor * 3) * (V.sources.length ? 2 : 1);
+      if (!loud && !V.cand) V.floor = V.floor * .98 + rms * .02;
       if (loud) {
         V.quiet = 0;
-        if (!V.speaking && ++V.heard > 2) { V.speaking = true; bargeIn(); }
+        if (V.cand) V.voiced += dur;
+        else if (++V.heard >= 3) { V.cand = true; V.voiced = 3 * dur; }
       } else {
         V.heard = 0;
-        if (V.speaking && (V.quiet += x.length / ac.sampleRate) > .7) { V.speaking = false; endTurn(); }
+        if (V.cand && (V.quiet += dur) > .8) { V.speaking ? endTurn() : (V.pre = []); V.cand = V.speaking = false; }
       }
-      ws.send(JSON.stringify({ type: "input_audio_buffer.append", audio: pcm16(resample(x, ac.sampleRate, V.inRate)) }));
+      if (V.cand && !V.speaking && V.voiced > .3) startTurn();      // a real utterance, not a click or a cough
+      if (V.speaking) out(pcm);
+      else { V.pre.push(pcm); if (!V.cand && V.pre.length > 8) V.pre.shift(); }
     };
   } catch (e) { fail(e); voiceOff(); }
 }
@@ -58,10 +66,22 @@ function voiceOff() {
   renderChat();
 }
 
+const send = o => V.ws.readyState === 1 && V.ws.send(JSON.stringify(o));
+// audio waits while a cut-off answer winds down, so it never lands in the middle of it
+const out = pcm => V.responding ? V.held.push(pcm) : send({ type: "input_audio_buffer.append", audio: pcm16(pcm) });
+
+function startTurn() {
+  V.speaking = true;
+  if (V.responding) { bargeIn(); send({ type: "response.cancel" }); }
+  const pre = V.pre; V.pre = [];
+  pre.forEach(out);
+}
+
 function endTurn() {
-  if (V.duplex) return;
-  V.ws.send(JSON.stringify({ type: "input_audio_buffer.commit" }));
-  V.ws.send(JSON.stringify({ type: "response.create" }));
+  if (V.responding) { V.endPending = true; return; }
+  send({ type: "input_audio_buffer.commit" });
+  send({ type: "response.create" });
+  V.responding = true;
   V.user = add(path().pop() || T.n.r, { role: "user", content: "", voice: true });
   V.bot = null; renderChat();
 }
@@ -87,8 +107,15 @@ function onEvent(ev) {
   } else if (t === "response.done") {
     if (V.bot) V.bot.pending = false;
     V.bot = null; renderChat();
+    V.responding = false;
+    const held = V.held; V.held = [];
+    held.forEach(out);
+    if (V.endPending) { V.endPending = false; endTurn(); }
   } else if (t === "error") {
-    if (/answers while it listens/.test(ev.error?.message || "")) { V.duplex = true; return; }
+    if (/answers while it listens/.test(ev.error?.message || "")) { V.duplex = true; V.responding = false; return; }
+    if (V.responding && /response\.create|commit/.test(ev.error?.message || "")) {   // no answer is coming
+      V.responding = false; const held = V.held; V.held = []; held.forEach(out);
+    }
     toast(ev.error?.message || "Voice error");
   }
 }

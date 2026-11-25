@@ -313,6 +313,24 @@ def _free_port():
         return s.getsockname()[1]
 
 
+class Cancelled(Exception):
+    """A load that gave way to a newer pick."""
+
+
+def _normal_priority(proc):
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x0200, False, proc.pid)          # PROCESS_SET_INFORMATION
+        if h:
+            k.SetPriorityClass(h, 0x20)                     # NORMAL_PRIORITY_CLASS
+            k.CloseHandle(h)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class Runner:
     """Exactly one llama-server at a time. Requests for another model wait for in-flight ones,
     then the server is swapped."""
@@ -324,6 +342,7 @@ class Runner:
         self.loading = None
         self.error = None
         self.live_caps = {}      # model id -> modalities the server reported when it loaded
+        self.want = None         # the model last asked for: a load of any other one gives way to it
         self.log_path = os.path.join(app.home, "server.log")
 
     def public(self):
@@ -351,6 +370,7 @@ class Runner:
     def acquire(self, name):
         """Ensure `name` is loaded; returns its port. Must be paired with release()."""
         mid = self.resolve(name)
+        self.want = mid                          # the newest ask wins: a load of another model gives way
         with self.cond:
             while True:
                 c = self.current
@@ -372,6 +392,11 @@ class Runner:
             self.cond.notify_all()
 
     def load(self, mid):
+        """Load the model you picked. Picking another while this one loads stops this load at once."""
+        last = self.resolve(mid)
+        if self.app.cfg.get("last") != last:
+            self.app.cfg["last"] = last            # loaded first next time the app starts
+            self.app.save()
         port = self.acquire(mid)
         self.release()
         return port
@@ -392,7 +417,6 @@ class Runner:
             except subprocess.TimeoutExpired:
                 p.kill()
                 p.wait()
-        time.sleep(1)                            # let the driver report the freed VRAM
 
     @staticmethod
     def default_args(fork, shape, plan, s=None):
@@ -431,18 +455,19 @@ class Runner:
         return a
 
     def _start(self, mid):
-        self._stop()
+        # plan before stopping: free VRAM already counts back what the running server holds,
+        # so there's no waiting for the driver to report it freed
         self.loading, self.error = mid, None
         try:
             m = self.app.scan()[mid]
             info = self.app.model_info(m, self.app.hardware(fresh=True))
+            self._stop()
             if "error" in info:
                 raise RuntimeError(info["error"])
             fork = self.app.forks.get(info["fork"])
             if not fork:
                 raise RuntimeError(info["fork_reason"])
             plan, s = info["plan"], info["settings"]
-            free_before = fit.hardware()["vram_free"]
             port = _free_port()
             args = [fork.info["server"], "-m", m["files"][0], "--host", "127.0.0.1", "--port", str(port),
                     "-c", str(plan["ctx"]), "-ngl", str(plan["ngl"]), "--alias", mid]
@@ -457,11 +482,17 @@ class Runner:
             log.write(subprocess.list2cmdline(args) + "\n\n")
             log.flush()
             proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT,
-                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                                    # loading reads gigabytes and repacks weights; below normal keeps the desktop smooth
+                                    | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
             deadline = time.time() + 900
             while True:
                 if proc.poll() is not None:
                     raise RuntimeError("llama-server exited while loading:\n" + self.log_tail(25))
+                if self.want and self.want != mid:      # you picked another model meanwhile
+                    proc.kill()
+                    proc.wait()
+                    raise Cancelled(mid)
                 try:
                     with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as r:
                         if r.status == 200:
@@ -471,9 +502,9 @@ class Runner:
                 if time.time() > deadline:
                     proc.kill()
                     raise RuntimeError("llama-server did not become ready in 15 minutes")
-                time.sleep(0.5)
-            time.sleep(1)
-            used = max(0, free_before - fit.hardware()["vram_free"])
+                time.sleep(0.1)
+            _normal_priority(proc)                       # loaded: answers at full speed
+            used = int(plan.get("gpu_bytes") or 0)       # the plan matches llama.cpp's own report within ~15 MB
             self.live_caps.pop(mid, None)
             try:                                     # the server knows its modalities best
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=5) as r:
@@ -490,6 +521,8 @@ class Runner:
                 pass
             self.current = {"model": mid, "fork": fork.name, "proc": proc, "port": port, "inflight": 0,
                             "args": args, "plan": plan, "vram_used": used, "sig": load_sig(s)}
+        except Cancelled:
+            raise
         except Exception as e:
             self.error = f"{mid}: {e}"
             raise

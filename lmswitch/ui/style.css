@@ -226,6 +226,22 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
 .arow.top .bar .p { background: var(--accent); }
 .arow .val { width: 40px; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; }
 .decide .meta { font-size: 12px; color: var(--ink-2); }
+/* the kind opens into every kind, as chips */
+.kinds { display: flex; flex-wrap: wrap; gap: 2px; flex: 1; }
+.kinds b { font-weight: 400; font-size: 12px; padding: 3px 9px; border-radius: 7px; color: var(--ink-2); cursor: pointer; }
+.kinds b:hover { color: var(--ink); background: var(--bg); }
+.kinds b.on { background: var(--bg); color: var(--ink); }
+/* tags: every tag is a chip, the ones that fit are lit */
+.tagres { flex-direction: row; flex-wrap: wrap; gap: 4px; }
+.tg { display: inline-flex; gap: 6px; align-items: baseline; padding: 3px 9px; border-radius: 7px; font-size: 12px; color: var(--ink-2); background: var(--bg); }
+.tg b { font-weight: 400; font-variant-numeric: tabular-nums; opacity: .7; }
+.tg.on { color: var(--ink); background: var(--accent-soft); }
+/* where: a pin with a ring as wide as its uncertainty */
+.pins { position: absolute; inset: 0; pointer-events: none; }
+.pin { position: absolute; width: calc(var(--r) * 2); height: calc(var(--r) * 2); margin: calc(var(--r) * -1) 0 0 calc(var(--r) * -1);
+  border-radius: 50%; border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: 0 0 0 1px #0006; pointer-events: auto; transition: left .2s, top .2s; }
+.pin::after { content: ""; position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px; border-radius: 50%; background: var(--accent); }
 
 /* embeddings */
 .embed { flex-direction: row; gap: 16px; padding: 32px 24px 24px; overflow: hidden; }

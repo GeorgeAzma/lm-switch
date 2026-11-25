@@ -8,6 +8,7 @@ const ICONS = {
   speak: "M4 10v4h4l5 4V6L8 10H4zM16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11",
   mic: "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21",
   attach: "M12 5v14M5 12h14",
+  screen: "M3 5h18v12H3zM8 21h8M12 17v4",
   camera: "M3 8h4l2-3h6l2 3h4v11H3zM12 16.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z",
   voice: "M5 10v4M9 7v10M13 4v16M17 8v8M21 11v2",
   left: "M14.5 6 8.5 12l6 6",

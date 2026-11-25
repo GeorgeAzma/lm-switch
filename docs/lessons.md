@@ -22,3 +22,6 @@
 - Mixed K/V cache types (q8_0 K with q5_1 V) run, but CUDA flash attention has no kernel for the pair unless
   built with GGML_CUDA_FA_ALL_QUANTS, so it falls back to f16 conversion (slow). Keep V = K by default.
 - Newer llama.cpp replaced `--no-mmap`/`--mlock` with `--load-mode none|mmap|mlock|mmap+mlock`.
+
+- llama.cpp's realtime endpoint keeps every appended audio sample in the conversation: `input_audio_buffer.clear` is a no-op and appending opens a user turn even while an answer is being generated. Stream only speech (with a short pre-roll), cancel the answer when the user talks over it, and hold audio until `response.done`, or the model hears its own voice and minutes of silence.
+- Model loads: plan from `hardware(fresh=True)` before stopping the old server (free VRAM already counts back what ours holds), so no sleep is needed for the driver to report freed memory. llama-server starts below normal priority and goes back to normal once healthy.

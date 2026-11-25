@@ -1,5 +1,6 @@
 import argparse
 import os
+import threading
 import webbrowser
 
 from . import core, server
@@ -22,6 +23,10 @@ def main():
         if not f.ready and "BUILD FAILED" not in f.log_tail(3):
             f.install()
     srv = server.serve(app)
+    # the model you used last starts loading right away, so it's ready by the time you look
+    last = app.cfg.get("last")
+    if last and last in app.scan():
+        threading.Thread(target=lambda: core._quiet(app.runner.load, last), daemon=True).start()
     url = f"http://{app.cfg['host']}:{app.cfg['port']}"
     print(f"lm-switch  UI {url}   API {url}/v1   data {app.home}")
     if not a.no_browser:
