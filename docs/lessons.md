@@ -1,0 +1,9 @@
+# Lessons
+
+- Windows Python defaults to cp1252 for `open()`. Pass `encoding="utf-8"` (or run with `PYTHONUTF8=1`, which `lm-switch.cmd` sets) for anything that may hold non-ASCII, including the UI files.
+- A stale token in `~/.cache/huggingface/token` makes every HF call 401. `hf._open` retries anonymously on 401.
+- Hybrid models (qwen35 / Bonsai) report `head_count_kv` for every layer, but only every `full_attention_interval`-th layer has a KV cache. Counting all layers overestimated the KV cache 4×. They also carry a fixed recurrent state per sequence.
+- llama-server's automatic `--parallel` gives up to 4 slots sharing the KV cache. On a 10 GB card that cost ~1.7 GB, so we pass `--parallel 1`.
+- MTP heads (`<arch>.nextn_predict_layers`) are not used unless `--spec-type draft-mtp` is passed.
+- Patching files with a Python script inside a Bash heredoc turns `\n` in replacement strings into real newlines. Use the Edit tool for anything with escapes.
+- Killing the server doesn't kill a running engine build on Windows (`taskkill /T` can't end cmake). Stop `cmake`/`ninja` too, or two builds will fight over one build dir. Builds resume incrementally on the next start.

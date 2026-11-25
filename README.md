@@ -1,0 +1,56 @@
+# lm-switch
+
+One local OpenAI/Anthropic-compatible endpoint, many llama.cpp builds.
+When a new model needs a llama.cpp fork, lm-switch builds that fork next to upstream
+and runs the model on it automatically. Everything else (VS Code, Open WebUI, Claude Code, scripts)
+just talks to `http://127.0.0.1:4545/v1`.
+
+```
+python -m lmswitch            # or double-click lm-switch.cmd
+```
+
+Needs Python 3.10+, git, CMake, and a C++ toolchain (on Windows, Visual Studio with C++; plus the
+CUDA Toolkit for NVIDIA GPUs). It uses only the Python standard library.
+
+## How it works
+
+| Idea | Mechanism |
+|---|---|
+| **Engines** are llama.cpp forks: git URL + ref | Shallow-fetched into `data/forks/<name>/src`, `llama-server` built with CMake (CUDA when `nvcc` exists, `native` GPU arch only) |
+| An engine's capabilities are **read from its source** | architectures from `src/llama-arch.cpp`, tensor types from `ggml/include/ggml.h`, CLI flags from `common/` + server sources |
+| A model needs whatever its **GGUF header** says | `general.architecture` + the type of every tensor |
+| **Picking an engine** | The first engine in the list (upstream first) that knows the architecture and every tensor type. You can pin one per model. |
+| **Missing engine** | If none fits, the llama.cpp fork linked from the model's Hugging Face card is offered; downloading the model also builds it |
+| **Fit / VRAM** | Exact tensor sizes from the header (fetched remotely with an HTTP Range request before you download), KV cache from the attention shape (hybrid/SSM and MLA aware), compared with free VRAM from `nvidia-smi`. It picks the largest context that fits on the GPU (up to 32k), and offloads MoE experts or layers to the CPU when the model does not fit |
+| **Defaults** | Each is used only if the engine supports the flag: `--jinja`, `--parallel 1` (one user, so all KV goes to one chat), and MTP speculative decoding when the GGUF has an MTP head. Sampling comes from the GGUF's `general.sampling.*` |
+| **Switching** | One `llama-server` at a time. A request for another model waits for in-flight requests, stops the server, then starts the new model on its engine |
+
+The UI is one screen (see `docs/ui.md`): a library rail with a draggable fit bar per model, one search
+for the library and Hugging Face, and the conversation.
+
+Everything lives in `data/`: `config.json`, `forks/`, `models/<owner>/<repo>/`, `server.log`.
+To add more model folders (e.g. your LM Studio folder), add them to `model_dirs` in `config.json`.
+
+## Connecting tools
+
+* Base URL `http://127.0.0.1:4545/v1`, any API key. Model = a name from the library
+  (unknown names use whatever is loaded). Click the address at the bottom of the rail to copy it.
+* **Open WebUI**: Settings → Connections → OpenAI API → add the URL.
+* **VS Code** (Continue / Cline / Roo / Copilot "OpenAI compatible"): same URL.
+* **Claude Code**:
+  ```powershell
+  $env:ANTHROPIC_BASE_URL = "http://127.0.0.1:4545"; $env:ANTHROPIC_AUTH_TOKEN = "local"; $env:ANTHROPIC_MODEL = "<model>"; claude
+  ```
+
+## Layout
+
+```
+lmswitch/
+  gguf.py     GGUF header reader (works on a byte prefix, so it works remotely too)
+  fit.py      hardware + VRAM planning
+  forks.py    fetch / build / scan engines
+  hf.py       Hugging Face search, files, resumable downloads, fork links from model cards
+  core.py     config, model library, engine choice, the llama-server runner
+  server.py   UI + /api + /v1 proxy
+  ui/         one page, no build step
+```

@@ -1,0 +1,177 @@
+"""llama.cpp forks: fetch source, build llama-server, and learn what each build supports.
+
+Support is read straight from the fork's source, so nothing is hand-maintained:
+  - architectures  <- src/llama-arch.cpp   { LLM_ARCH_X, "name" }
+  - tensor types   <- ggml/include/ggml.h  GGML_TYPE_X = N
+  - server flags   <- every "--flag" string in common/ and the server sources
+"""
+import glob
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import threading
+import time
+
+ARCH_RE = re.compile(r'\{\s*LLM_ARCH_\w+\s*,\s*"([^"]+)"\s*\}')
+TYPE_RE = re.compile(r"\bGGML_TYPE_(\w+)\s*=\s*(\d+)")
+FLAG_RE = re.compile(r'"(--?[a-z][a-z0-9-]*)"')
+NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def default_cmake_args():
+    args = ["-DCMAKE_BUILD_TYPE=Release", "-DLLAMA_CURL=OFF", "-DBUILD_SHARED_LIBS=OFF"]
+    if shutil.which("nvcc") or os.environ.get("CUDA_PATH"):
+        args += ["-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=native"]
+    return args
+
+
+def _vcvars():
+    """Path to vcvars64.bat (Windows, needed so Ninja finds cl.exe)."""
+    vswhere = os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe")
+    if not os.path.exists(vswhere):
+        return None
+    out = subprocess.run([vswhere, "-latest", "-products", "*", "-property", "installationPath"],
+                         capture_output=True, text=True, creationflags=NOWIN).stdout.strip()
+    p = os.path.join(out, r"VC\Auxiliary\Build\vcvars64.bat")
+    return p if out and os.path.exists(p) else None
+
+
+class Fork:
+    def __init__(self, root, name, cfg):
+        self.name, self.cfg = name, cfg
+        self.dir = os.path.join(root, name)
+        self.src = os.path.join(self.dir, "src")
+        self.build = os.path.join(self.dir, "build")
+        self.log_path = os.path.join(self.dir, "build.log")
+        self.info_path = os.path.join(self.dir, "info.json")
+        self.status = "idle"     # idle | working | error
+        self.step = ""
+        self.info = {}
+        if os.path.exists(self.info_path):
+            with open(self.info_path) as f:
+                self.info = json.load(f)
+
+    # -------------------------------------------------------------- facts
+    @property
+    def ready(self):
+        if not self.info and self.status != "working" and os.path.exists(self.info_path):
+            with open(self.info_path) as f:
+                self.info = json.load(f)
+        return bool(self.info.get("server")) and os.path.exists(self.info["server"])
+
+    def supports(self, arch, types):
+        if not self.ready:
+            return False
+        return arch in self.info["archs"] and set(types) <= set(self.info["types"])
+
+    def has_flag(self, flag):
+        return flag in self.info.get("flags", [])
+
+    def has_feature(self, name):
+        return name in self.info.get("features", [])
+
+    def public(self):
+        return {"name": self.name, "url": self.cfg["url"], "ref": self.cfg.get("ref") or "default branch",
+                "cmake_args": self.cfg.get("cmake_args"), "server_args": self.cfg.get("server_args", []),
+                "status": self.status, "step": self.step, "ready": self.ready, "progress": self.progress(),
+                "commit": self.info.get("commit"), "built_at": self.info.get("built_at"),
+                "n_archs": len(self.info.get("archs", [])), "archs": self.info.get("archs", [])}
+
+    def progress(self):
+        """0..1 from the build tool's last [n/m] line while compiling."""
+        if self.status != "working" or not self.step.startswith("compiling"):
+            return None
+        m = re.findall(r"\[(\d+)/(\d+)\]", self.log_tail(20))
+        return int(m[-1][0]) / int(m[-1][1]) if m else 0
+
+    def log_tail(self, n=60):
+        try:
+            with open(self.log_path, encoding="utf-8", errors="replace") as f:
+                return "".join(f.readlines()[-n:])
+        except OSError:
+            return ""
+
+    # -------------------------------------------------------------- install / update
+    def install(self):
+        """Fetch ref + build in the background. Safe to call again to update."""
+        if self.status == "working":
+            return
+        self.status, self.step = "working", "starting"
+        threading.Thread(target=self._install, daemon=True).start()
+
+    def _run(self, log, cmd, cwd=None, msvc=False):
+        if msvc and os.name == "nt" and (vc := _vcvars()):
+            cmd = f'call "{vc}" >nul && ' + subprocess.list2cmdline(cmd)
+            shell = True
+        else:
+            shell = False
+        log.write(f"\n$ {cmd if shell else subprocess.list2cmdline(cmd)}\n")
+        log.flush()
+        p = subprocess.run(cmd, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, shell=shell, creationflags=NOWIN)
+        if p.returncode:
+            raise RuntimeError(f"command failed ({p.returncode}); see build log")
+
+    def _install(self):
+        os.makedirs(self.dir, exist_ok=True)
+        ref = self.cfg.get("ref") or "HEAD"
+        try:
+            with open(self.log_path, "w", encoding="utf-8") as log:
+                self.step = "fetching source"
+                if not os.path.isdir(os.path.join(self.src, ".git")):
+                    os.makedirs(self.src, exist_ok=True)
+                    self._run(log, ["git", "init", "-q"], self.src)
+                    self._run(log, ["git", "remote", "add", "origin", self.cfg["url"]], self.src)
+                self._run(log, ["git", "remote", "set-url", "origin", self.cfg["url"]], self.src)
+                self._run(log, ["git", "fetch", "--depth", "1", "origin", ref], self.src)
+                self._run(log, ["git", "checkout", "-q", "--force", "FETCH_HEAD"], self.src)
+                commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=self.src,
+                                        capture_output=True, text=True, creationflags=NOWIN).stdout.strip()
+
+                self.step = "configuring"
+                args = self.cfg.get("cmake_args") or default_cmake_args()
+                gen = ["-G", "Ninja"] if shutil.which("ninja") else []
+                self._run(log, ["cmake", "-S", self.src, "-B", self.build, *gen, *args], msvc=True)
+                self.step = "compiling"
+                self._run(log, ["cmake", "--build", self.build, "--config", "Release",
+                                "--target", "llama-server", "-j", str(os.cpu_count() or 4)], msvc=True)
+
+                exe = "llama-server.exe" if os.name == "nt" else "llama-server"
+                found = glob.glob(os.path.join(self.build, "**", exe), recursive=True)
+                if not found:
+                    raise RuntimeError("build finished but llama-server was not found")
+                self.info = {"commit": commit, "built_at": time.strftime("%Y-%m-%d %H:%M"),
+                             "server": os.path.abspath(found[0]), **self._scan()}
+                with open(self.info_path, "w") as f:
+                    json.dump(self.info, f)
+                log.write(f"\nOK: {len(self.info['archs'])} architectures, server at {found[0]}\n")
+            self.status, self.step = "idle", ""
+        except Exception as e:  # noqa: BLE001 - surface anything to the UI
+            self.status, self.step = "error", str(e)
+            with open(self.log_path, "a", encoding="utf-8") as log:
+                log.write(f"\nBUILD FAILED: {e}\n")
+
+    def _scan(self):
+        def read(*pats):
+            text = ""
+            for pat in pats:
+                for p in glob.glob(os.path.join(self.src, pat), recursive=True):
+                    with open(p, encoding="utf-8", errors="replace") as f:
+                        text += f.read()
+            return text
+        archs = sorted(set(ARCH_RE.findall(read("src/llama-arch.cpp", "src/llama.cpp"))))
+        types = sorted({int(n) for _, n in TYPE_RE.findall(read("ggml/include/ggml.h"))})
+        cli = read("common/*.cpp", "tools/server/*.cpp", "examples/server/*.cpp")
+        flags = sorted(set(FLAG_RE.findall(cli)))
+        # option values we act on (e.g. --spec-type draft-mtp for models with an MTP head)
+        features = [v for v in ("draft-mtp",) if f'"{v}"' in cli]
+        return {"archs": archs, "types": types, "flags": flags, "features": features}
+
+    def remove(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def system_name():
+    return f"{platform.system()} {platform.machine()}"

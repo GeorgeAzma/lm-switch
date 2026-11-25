@@ -1,0 +1,205 @@
+"""HTTP: the web UI, a small JSON API for it, and an OpenAI/Anthropic-compatible /v1 proxy
+that loads the right model on the right llama.cpp build per request."""
+import http.client
+import json
+import mimetypes
+import os
+import threading
+import traceback
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from . import core, hf
+
+UI = os.path.join(os.path.dirname(__file__), "ui")
+HOP = {"connection", "keep-alive", "transfer-encoding", "content-length", "host"}
+
+
+def make_handler(app: core.App):
+    hf_cache = {}
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"     # close-delimited bodies: simple streaming
+
+        def log_message(self, *a):
+            pass
+
+        # ---------------------------------------------------------- helpers
+        def send(self, obj, code=200):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def body(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            return self.rfile.read(n) if n else b""
+
+        def jbody(self):
+            b = self.body()
+            return json.loads(b) if b else {}
+
+        def static(self, rel):
+            p = os.path.normpath(os.path.join(UI, rel or "index.html"))
+            if not p.startswith(UI) or not os.path.isfile(p):
+                return self.send({"error": "not found"}, 404)
+            with open(p, "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", mimetypes.guess_type(p)[0] or "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def route(self, method):
+            u = urllib.parse.urlparse(self.path)
+            path, q = u.path, dict(urllib.parse.parse_qsl(u.query))
+            try:
+                if path.startswith("/v1/") or path == "/v1":
+                    return self.proxy(method, path, u.query)
+                if path.startswith("/api/"):
+                    return self.api(method, path[5:].split("/"), q)
+                if method == "GET":
+                    return self.static(path.lstrip("/"))
+                self.send({"error": "not found"}, 404)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+            except LookupError as e:
+                self.send({"error": str(e)}, 404)
+            except Exception as e:  # noqa: BLE001
+                traceback.print_exc()
+                try:
+                    self.send({"error": str(e)}, 500)
+                except OSError:
+                    pass
+
+        do_GET = lambda self: self.route("GET")
+        do_POST = lambda self: self.route("POST")
+        do_DELETE = lambda self: self.route("DELETE")
+        do_PUT = lambda self: self.route("PUT")
+
+        def do_OPTIONS(self):
+            self.send_response(204)
+            for k, v in (("Access-Control-Allow-Origin", "*"), ("Access-Control-Allow-Headers", "*"),
+                         ("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")):
+                self.send_header(k, v)
+            self.end_headers()
+
+        # ---------------------------------------------------------- /api (UI)
+        def api(self, method, parts, q):
+            a = parts[0]
+            if a == "state":
+                return self.send({"hardware": app.hardware(), "runner": app.runner.public(),
+                                  "forks": [f.public() for f in app.forks.values()],
+                                  "downloads": app.downloads.public(),
+                                  "api": f"http://{app.cfg['host']}:{app.cfg['port']}/v1"})
+            if a == "models" and method == "GET":
+                return self.send(app.models())
+            if a == "models" and method == "POST":
+                app.set_model(parts[1], self.jbody())
+                return self.send({"ok": True})
+            if a == "models" and method == "DELETE":
+                return self.send({"undo": app.delete_model(urllib.parse.unquote(parts[1]))})
+            if a == "load":
+                mid = self.jbody()["model"]
+                threading.Thread(target=lambda: _quiet(app.runner.load, mid), daemon=True).start()
+                return self.send({"ok": True})
+            if a == "unload":
+                app.runner.stop()
+                return self.send({"ok": True})
+            if a == "restore":
+                app.restore(self.jbody()["token"])
+                return self.send({"ok": True})
+            if a == "server-log":
+                return self.send({"log": app.runner.log_tail()})
+            if a == "forks" and method == "POST" and len(parts) == 1:
+                b = self.jbody()
+                name = (b.get("name") or core.fork_name(b["url"])).strip()
+                if not name or not name.replace("-", "").replace("_", "").replace(".", "").isalnum():
+                    return self.send({"error": "name: letters, digits, - _ . only"}, 400)
+                app.add_fork(name, b["url"].strip(), b.get("ref", "").strip(),
+                             b.get("cmake_args"), b.get("server_args"))
+                return self.send({"ok": True})
+            if a == "forks" and len(parts) == 3:
+                f = app.forks[parts[1]]
+                if parts[2] == "build":
+                    f.install()
+                    return self.send({"ok": True})
+                if parts[2] == "log":
+                    return self.send({"log": f.log_tail()})
+            if a == "forks" and method == "DELETE":
+                return self.send({"undo": app.remove_fork(urllib.parse.unquote(parts[1]))})
+            if a == "hf":
+                if parts[1] == "search":
+                    return self.send(hf.search(q.get("q", "")))
+                if parts[1] == "files":
+                    hf_cache[q["repo"]] = hf.files(q["repo"])
+                    return self.send(hf_cache[q["repo"]])
+                if parts[1] in ("inspect", "download"):
+                    repo, name = q["repo"], q["name"]
+                    groups = hf_cache.get(repo) or hf_cache.setdefault(repo, hf.files(repo))
+                    g = next(g for g in groups if g["name"] == name)
+                    if parts[1] == "inspect":
+                        return self.send(app.inspect_remote(repo, g))
+                    jid = app.downloads.start(repo, g["files"], g["sizes"])
+                    try:                      # the model needs an engine we lack: build it meanwhile
+                        sug = app.inspect_remote(repo, g).get("suggest_fork") if not g["projector"] else None
+                        if sug and sug["name"] not in app.forks:
+                            app.add_fork(sug["name"], sug["url"])
+                    except Exception:  # noqa: BLE001
+                        pass
+                    return self.send({"id": jid})
+            if a == "downloads" and method == "DELETE":
+                app.downloads.cancel(q["id"])
+                return self.send({"ok": True})
+            self.send({"error": "unknown api"}, 404)
+
+        # ---------------------------------------------------------- /v1 proxy
+        def proxy(self, method, path, query):
+            if path.rstrip("/") == "/v1/models" and method == "GET":
+                ids = list(app.scan())
+                return self.send({"object": "list", "data": [
+                    {"id": i, "object": "model", "owned_by": "local", "created": 0} for i in ids]})
+            body = self.body()
+            name = ""
+            if body:
+                try:
+                    name = json.loads(body).get("model", "")
+                except (ValueError, AttributeError):
+                    pass
+            port = app.runner.acquire(name)
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3600)
+                hdrs = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
+                conn.request(method, path + (f"?{query}" if query else ""), body=body or None, headers=hdrs)
+                r = conn.getresponse()
+                self.send_response(r.status)
+                for k, v in r.getheaders():
+                    if k.lower() not in HOP:
+                        self.send_header(k, v)
+                self.send_header("Connection", "close")
+                self.end_headers()
+                while chunk := r.read1(65536):
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                conn.close()
+            finally:
+                app.runner.release()
+
+    return H
+
+
+def _quiet(fn, *a):
+    try:
+        fn(*a)
+    except Exception:  # noqa: BLE001 - error is recorded on the runner
+        pass
+
+
+def serve(app):
+    srv = ThreadingHTTPServer((app.cfg["host"], app.cfg["port"]), make_handler(app))
+    srv.daemon_threads = True
+    return srv

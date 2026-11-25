@@ -1,0 +1,183 @@
+"""Hugging Face: search GGUF repos, list files, peek at remote headers, download with resume."""
+import json
+import os
+import re
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from . import gguf
+
+HF = "https://huggingface.co"
+
+
+def _token():
+    t = os.environ.get("HF_TOKEN")
+    if t:
+        return t.strip()
+    p = os.path.join(os.path.expanduser("~"), ".cache", "huggingface", "token")
+    return open(p).read().strip() if os.path.exists(p) else None
+
+
+def _open(url, headers=None, timeout=60):
+    """urlopen with the saved HF token; falls back to anonymous if the token is rejected."""
+    h = {"User-Agent": "lm-switch/1.0", **(headers or {})}
+    t = _token()
+    if t:
+        try:
+            return urllib.request.urlopen(urllib.request.Request(url, headers={**h, "Authorization": f"Bearer {t}"}), timeout=timeout)
+        except urllib.error.HTTPError as e:
+            if e.code != 401:
+                raise
+    return urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=timeout)
+
+
+def _json(url):
+    with _open(url, timeout=30) as r:
+        return json.load(r)
+
+
+def search(q, limit=40):
+    qs = urllib.parse.urlencode({"search": q, "filter": "gguf", "sort": "downloads",
+                                 "direction": -1, "limit": limit})
+    return [{"repo": m["id"], "downloads": m.get("downloads", 0), "likes": m.get("likes", 0),
+             "updated": m.get("lastModified", "")[:10]}
+            for m in _json(f"{HF}/api/models?{qs}")]
+
+
+def files(repo):
+    """GGUF files grouped into downloadable units (split shards become one entry)."""
+    tree = _json(f"{HF}/api/models/{repo}/tree/main?recursive=1")
+    groups = {}
+    for f in tree:
+        path = f.get("path", "")
+        if f.get("type") != "file" or not path.lower().endswith(".gguf"):
+            continue
+        d, name = os.path.split(path)
+        base, idx, count = gguf.shard_info(name)
+        key = os.path.join(d, base).replace("\\", "/")
+        g = groups.setdefault(key, {"name": base, "files": [], "size": 0,
+                                    "projector": gguf.is_projector(name)})
+        g["files"].append(path)
+        g["size"] += (f.get("lfs") or {}).get("size") or f.get("size", 0)
+        g["sizes"] = g.get("sizes", {}) | {path: (f.get("lfs") or {}).get("size") or f.get("size", 0)}
+    out = sorted(groups.values(), key=lambda g: (g["projector"], g["size"]))
+    for g in out:
+        g["files"].sort()
+    return out
+
+
+_FORK_RE = re.compile(r"github\.com/([\w.-]+)/([\w.-]*llama[\w.-]*?)(?:\.git)?(?=[/)\s\"'#?]|$)", re.I)
+_readmes = {}
+
+
+def fork_links(repo):
+    """llama.cpp forks the model card links to, most-mentioned first (excluding upstream)."""
+    if repo not in _readmes:
+        try:
+            with _open(url(repo, "README.md"), timeout=20) as r:
+                _readmes[repo] = r.read().decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            _readmes[repo] = ""
+    counts = {}
+    for owner, name in _FORK_RE.findall(_readmes[repo]):
+        if owner.lower() in ("ggml-org", "ggerganov") or name.lower().endswith(("-demo", "python")):
+            continue
+        u = f"https://github.com/{owner}/{name}"
+        counts[u] = counts.get(u, 0) + 1
+    return sorted(counts, key=counts.get, reverse=True)
+
+
+def url(repo, path):
+    return f"{HF}/{repo}/resolve/main/{urllib.parse.quote(path)}"
+
+
+def remote_header(repo, path):
+    def prefix(n):
+        with _open(url(repo, path), {"Range": f"bytes=0-{n - 1}"}) as r:
+            return r.read()
+    return gguf.read_header(prefix, start=4 << 20)
+
+
+class Downloads:
+    """Background downloads into <models_dir>/<repo>/<path>, resumable via .part files."""
+
+    def __init__(self, models_dir, state_path):
+        self.dir = models_dir
+        self.jobs = {}          # id -> job dict
+        self.lock = threading.Lock()
+        self.state_path = state_path
+        if os.path.exists(state_path):     # resume what was downloading when we last stopped
+            with open(state_path) as f:
+                for j in json.load(f):
+                    self.start(j["repo"], j["paths"], j["sizes"])
+
+    def _save(self):
+        live = [{"repo": j["repo"], "paths": j["paths"], "sizes": j["sizes"]}
+                for j in self.jobs.values() if j["status"] == "downloading"]
+        with open(self.state_path, "w") as f:
+            json.dump(live, f)
+
+    def start(self, repo, paths, sizes):
+        jid = f"{repo}/{paths[0]}"
+        with self.lock:
+            if jid in self.jobs and self.jobs[jid]["status"] == "downloading":
+                return jid
+            job = {"id": jid, "repo": repo, "paths": paths, "total": sum(sizes.get(p, 0) for p in paths),
+                   "done": 0, "status": "downloading", "error": None, "speed": 0, "cancel": False,
+                   "sizes": {p: sizes.get(p, 0) for p in paths}}
+            self.jobs[jid] = job
+            self._save()
+        threading.Thread(target=self._run, args=(job, sizes), daemon=True).start()
+        return jid
+
+    def cancel(self, jid):
+        if jid in self.jobs:
+            self.jobs[jid]["cancel"] = True
+
+    def public(self):
+        return [{k: v for k, v in j.items() if k not in ("cancel", "sizes")} for j in self.jobs.values()]
+
+    def _run(self, job, sizes):
+        try:
+            self._go(job, sizes)
+        finally:
+            with self.lock:
+                self._save()
+
+    def _go(self, job, sizes):
+        try:
+            base_done = 0
+            t0, b0 = time.time(), 0
+            for p in job["paths"]:
+                dest = os.path.join(self.dir, job["repo"], p)
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                if os.path.exists(dest) and os.path.getsize(dest) == sizes.get(p):
+                    base_done += sizes[p]
+                    job["done"] = base_done
+                    continue
+                part = dest + ".part"
+                have = os.path.getsize(part) if os.path.exists(part) else 0
+                hdr = {"Range": f"bytes={have}-"} if have else {}
+                with _open(url(job["repo"], p), hdr) as r:
+                    if have and r.status != 206:
+                        have = 0                        # server ignored Range: start over
+                    with open(part, "ab" if have else "wb") as f:
+                        while chunk := r.read(1 << 20):
+                            if job["cancel"]:
+                                job["status"] = "cancelled"
+                                return
+                            f.write(chunk)
+                            have += len(chunk)
+                            job["done"] = base_done + have
+                            dt = time.time() - t0
+                            if dt > 1:
+                                job["speed"] = (job["done"] - b0) / dt
+                                t0, b0 = time.time(), job["done"]
+                os.replace(part, dest)
+                base_done += have
+            job["status"] = "done"
+        except Exception as e:  # noqa: BLE001
+            job["status"], job["error"] = "error", str(e)

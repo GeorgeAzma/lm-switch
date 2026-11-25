@@ -1,0 +1,374 @@
+"""The app state: config, forks, model library, and the one running llama-server."""
+import collections
+import json
+import os
+import socket
+import subprocess
+import threading
+import shutil
+import time
+import urllib.request
+
+from . import fit, forks, gguf, hf
+
+MAINLINE = {"url": "https://github.com/ggml-org/llama.cpp", "ref": "master"}
+
+
+class App:
+    def __init__(self, home):
+        self.home = os.path.abspath(home)
+        self.cfg_path = os.path.join(self.home, "config.json")
+        self.cfg = {"host": "127.0.0.1", "port": 4545,
+                    "model_dirs": [os.path.join(self.home, "models")],
+                    "forks": {"llama.cpp": dict(MAINLINE)}, "models": {}}
+        if os.path.exists(self.cfg_path):
+            with open(self.cfg_path) as f:
+                self.cfg.update(json.load(f))
+        self.save()
+        os.makedirs(self.cfg["model_dirs"][0], exist_ok=True)
+        self.forks = collections.OrderedDict(
+            (n, forks.Fork(os.path.join(self.home, "forks"), n, c)) for n, c in self.cfg["forks"].items())
+        self.downloads = hf.Downloads(self.cfg["model_dirs"][0], os.path.join(self.home, "downloads.json"))
+        self.runner = Runner(self)
+        self._headers = {}       # path -> (mtime, header)
+        self._remote = {}        # (repo, file) -> header
+        self.trash = {}          # token -> (moved paths, restore fn)
+        shutil.rmtree(os.path.join(self.home, "trash"), ignore_errors=True)
+        self._hw = (0, None)
+
+    def save(self):
+        os.makedirs(self.home, exist_ok=True)
+        with open(self.cfg_path, "w") as f:
+            json.dump(self.cfg, f, indent=2)
+
+    def hardware(self, fresh=False):
+        """Free VRAM counts what our own llama-server holds, since it is freed before a switch."""
+        if fresh or time.time() - self._hw[0] > 3:
+            hw = fit.hardware()
+            mine = (self.runner.current or {}).get("vram_used", 0)
+            hw["vram_free"] = min(hw["vram_total"], hw["vram_free"] + mine)
+            hw["vram_ours"] = mine
+            self._hw = (time.time(), hw)
+        return self._hw[1]
+
+    # ------------------------------------------------------------ trash (undoable deletes)
+    def _trash(self, paths, restore_cfg):
+        token = f"{time.time_ns()}"
+        moved = []
+        for p in paths:
+            dst = os.path.join(self.home, "trash", token, f"{len(moved)}_{os.path.basename(p)}")
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            os.replace(p, dst)
+            moved.append((p, dst))
+        self.trash[token] = (moved, restore_cfg)
+        return token
+
+    def restore(self, token):
+        moved, restore_cfg = self.trash.pop(token)
+        for src, dst in moved:
+            os.makedirs(os.path.dirname(src), exist_ok=True)
+            os.replace(dst, src)
+        restore_cfg()
+        self.save()
+
+    # ------------------------------------------------------------ forks
+    def add_fork(self, name, url, ref="master", cmake_args=None, server_args=None):
+        c = {"url": url, "ref": ref or "HEAD"}
+        if cmake_args:
+            c["cmake_args"] = cmake_args
+        if server_args:
+            c["server_args"] = server_args
+        self.cfg["forks"][name] = c
+        self.save()
+        f = self.forks[name] = forks.Fork(os.path.join(self.home, "forks"), name, c)
+        f.install()
+        return f
+
+    def remove_fork(self, name):
+        if self.runner.current and self.runner.current["fork"] == name:
+            self.runner.stop()
+        f = self.forks.pop(name)
+        c = self.cfg["forks"].pop(name)
+        self.save()
+
+        def back():
+            self.cfg["forks"][name] = c
+            self.forks[name] = forks.Fork(os.path.join(self.home, "forks"), name, c)
+        return self._trash([f.dir] if os.path.isdir(f.dir) else [], back)
+
+    def pick_fork(self, shape, override=None):
+        """The first built fork (in list order, mainline first) whose source knows this architecture
+        and every tensor type in the file. Returns (fork|None, explanation)."""
+        if override:
+            f = self.forks.get(override)
+            if not f or not f.ready:
+                return None, f"pinned fork '{override}' is not built"
+            return f, "pinned"
+        for f in self.forks.values():
+            if f.supports(shape["arch"], shape["types"]):
+                return f, "auto"
+        knows = [f.name for f in self.forks.values() if shape["arch"] in f.info.get("archs", [])]
+        if knows:
+            return None, f"'{shape['arch']}' is in {', '.join(knows)} but its quant types are not; try updating"
+        building = [f.name for f in self.forks.values() if f.status == "working"]
+        if building:
+            return None, f"waiting for {', '.join(building)} to finish building"
+        if not any(f.ready for f in self.forks.values()):
+            return None, "no llama.cpp engine is built yet"
+        return None, f"no engine supports '{shape['arch']}' yet: update llama.cpp or add a fork that does"
+
+    # ------------------------------------------------------------ models
+    def _header(self, path):
+        m = os.path.getmtime(path)
+        c = self._headers.get(path)
+        if not c or c[0] != m:
+            c = self._headers[path] = (m, gguf.read_file_header(path))
+        return c[1]
+
+    def scan(self):
+        """{id: model} for every complete GGUF in the model dirs."""
+        found = {}
+        for root in self.cfg["model_dirs"]:
+            for d, _, names in os.walk(root):
+                ggufs = sorted(n for n in names if n.lower().endswith(".gguf"))
+                proj = [n for n in ggufs if gguf.is_projector(n)]
+                for n in ggufs:
+                    if gguf.is_projector(n):
+                        continue
+                    base, idx, count = gguf.shard_info(n)
+                    if idx != 1:
+                        continue
+                    parts = [n] if count == 1 else [f"{base}-{i:05d}-of-{count:05d}.gguf" for i in range(1, count + 1)]
+                    if not all(p in names for p in parts):
+                        continue                      # still downloading
+                    mid = base if base not in found else f"{os.path.basename(d)}/{base}"
+                    found[mid] = {"id": mid, "dir": d, "files": [os.path.join(d, p) for p in parts],
+                                  "projector": os.path.join(d, proj[0]) if proj else None}
+        return found
+
+    def model_info(self, m, hw=None):
+        hw = hw or self.hardware()
+        s = self.cfg["models"].get(m["id"], {})
+        try:
+            heads = [(self._header(p), os.path.getsize(p)) for p in m["files"]]
+        except Exception as e:  # noqa: BLE001
+            return {**m, "error": f"unreadable GGUF: {e}", "settings": s}
+        shape = fit.describe(heads, sum(sz for _, sz in heads))
+        info = self.evaluate(shape, s, hw, os.path.getsize(m["projector"]) if m["projector"] else 0)
+        return {**m, **self.with_suggestion(info, self.repo_of(m)), "settings": s}
+
+    def evaluate(self, shape, settings, hw, extra=0):
+        fork, why = self.pick_fork(shape, settings.get("fork"))
+        moe_ok = not fork or fork.has_flag("--n-cpu-moe")
+        ctx = settings.get("ctx") or fit.auto_ctx(shape, hw, extra)
+        p = fit.plan(shape, ctx, hw, extra, moe_offload=moe_ok)
+        shape = {k: v for k, v in shape.items() if k not in ("layer_bytes", "expert_bytes", "types")}
+        return {"shape": shape, "plan": p, "fork": fork.name if fork else None, "fork_reason": why}
+
+    def models(self):
+        hw = self.hardware()
+        return [self.model_info(m, hw) for m in self.scan().values()]
+
+    def inspect_remote(self, repo, group):
+        first = group["files"][0]
+        key = (repo, first)
+        if key not in self._remote:
+            self._remote[key] = hf.remote_header(repo, first)
+        head = self._remote[key]
+        shape = fit.describe([(head, group["sizes"][first])], group["size"])
+        return self.with_suggestion(self.evaluate(shape, {}, self.hardware()), repo)
+
+    def with_suggestion(self, info, repo):
+        """No engine can run it: offer the llama.cpp fork the model card links to."""
+        if not info.get("fork") and repo:
+            known = {f.cfg["url"].rstrip("/").lower().removesuffix(".git"): f for f in self.forks.values()}
+            for u in hf.fork_links(repo):
+                f = known.get(u.lower())
+                if f:                                   # we have it, it just isn't built yet
+                    info["pending_fork"] = {"name": f.name, "status": f.status, "progress": f.progress()}
+                    info["fork_reason"] = f"{f.name} isn't built yet" if f.status != "working" else f"{f.name} is building"
+                    break
+                info["suggest_fork"] = {"url": u, "name": fork_name(u)}
+                break
+        return info
+
+    def repo_of(self, m):
+        """'owner/name' for models we downloaded (they live at <models>/<owner>/<name>/...)."""
+        rel = os.path.relpath(m["dir"], self.cfg["model_dirs"][0]).replace("\\", "/").split("/")
+        return "/".join(rel[:2]) if len(rel) >= 2 and not rel[0].startswith("..") else None
+
+    def delete_model(self, mid):
+        m = self.scan().get(mid)
+        if not m:
+            return
+        if self.runner.current and self.runner.current["model"] == mid:
+            self.runner.stop()
+        settings = self.cfg["models"].pop(mid, None)
+        self.save()
+
+        def back():
+            if settings:
+                self.cfg["models"][mid] = settings
+        return self._trash(m["files"], back)
+
+    def set_model(self, mid, settings):
+        s = self.cfg["models"].setdefault(mid, {})
+        for k in ("fork", "ctx", "args"):
+            if k in settings:
+                if settings[k] in (None, "", []):
+                    s.pop(k, None)
+                else:
+                    s[k] = settings[k]
+        self.save()
+
+
+def fork_name(url):
+    owner, name = url.rstrip("/").split("/")[-2:]
+    return f"{owner}-{name}" if name.lower() == "llama.cpp" else name
+
+
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Runner:
+    """Exactly one llama-server at a time. Requests for another model wait for in-flight ones,
+    then the server is swapped."""
+
+    def __init__(self, app):
+        self.app = app
+        self.cond = threading.Condition()
+        self.current = None      # {model, fork, proc, port, inflight, args, plan}
+        self.loading = None
+        self.error = None
+        self.log_path = os.path.join(app.home, "server.log")
+
+    def public(self):
+        c = self.current
+        return {"loading": self.loading, "error": self.error,
+                "current": c and {k: c[k] for k in ("model", "fork", "port", "inflight", "args", "plan", "vram_used")}}
+
+    def log_tail(self, n=80):
+        try:
+            with open(self.log_path, encoding="utf-8", errors="replace") as f:
+                return "".join(f.readlines()[-n:])
+        except OSError:
+            return ""
+
+    def resolve(self, name):
+        models = self.app.scan()
+        if name in models:
+            return name
+        if self.current:                         # clients that send placeholder names
+            return self.current["model"]
+        if models:
+            return next(iter(models))
+        raise LookupError("no models downloaded yet")
+
+    def acquire(self, name):
+        """Ensure `name` is loaded; returns its port. Must be paired with release()."""
+        mid = self.resolve(name)
+        with self.cond:
+            while self.current and self.current["model"] != mid and self.current["inflight"]:
+                self.cond.wait()
+            alive = self.current and self.current["proc"].poll() is None
+            if not (alive and self.current["model"] == mid):
+                self._start(mid)
+            self.current["inflight"] += 1
+            return self.current["port"]
+
+    def release(self):
+        with self.cond:
+            if self.current:
+                self.current["inflight"] -= 1
+            self.cond.notify_all()
+
+    def load(self, mid):
+        port = self.acquire(mid)
+        self.release()
+        return port
+
+    def stop(self):
+        with self.cond:
+            self._stop()
+
+    def _stop(self):
+        if not self.current:
+            return
+        p = self.current["proc"]
+        self.current = None
+        if p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(15)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+        time.sleep(1)                            # let the driver report the freed VRAM
+
+    @staticmethod
+    def default_args(fork, shape, plan):
+        """Sensible defaults, each only if this build understands it."""
+        a = []
+        if fork.has_flag("--jinja"):
+            a += ["--jinja"]                         # use the model's own chat template (tools, reasoning)
+        if fork.has_flag("--parallel"):
+            a += ["--parallel", "1"]                 # one user: one slot, all KV for one conversation
+        if shape.get("mtp") and plan["mode"] != "cpu" and fork.has_feature("draft-mtp"):
+            # built-in multi-token-prediction head: ~1.5x faster decode on GPU, same output
+            a += ["--spec-type", "draft-mtp", "--spec-draft-n-max", "3", "--spec-draft-p-min", "0.1"]
+        return a
+
+    def _start(self, mid):
+        self._stop()
+        self.loading, self.error = mid, None
+        try:
+            m = self.app.scan()[mid]
+            info = self.app.model_info(m, self.app.hardware(fresh=True))
+            if "error" in info:
+                raise RuntimeError(info["error"])
+            fork = self.app.forks.get(info["fork"])
+            if not fork:
+                raise RuntimeError(info["fork_reason"])
+            plan, s = info["plan"], info["settings"]
+            free_before = fit.hardware()["vram_free"]
+            port = _free_port()
+            args = [fork.info["server"], "-m", m["files"][0], "--host", "127.0.0.1", "--port", str(port),
+                    "-c", str(plan["ctx"]), "-ngl", str(plan["ngl"]), "--alias", mid]
+            if plan["n_cpu_moe"]:
+                args += ["--n-cpu-moe", str(plan["n_cpu_moe"])]
+            if m["projector"] and fork.has_flag("--mmproj"):
+                args += ["--mmproj", m["projector"]]
+            args += self.default_args(fork, info["shape"], plan)
+            args += fork.cfg.get("server_args", []) + s.get("args", [])
+
+            log = open(self.log_path, "w", encoding="utf-8")
+            log.write(subprocess.list2cmdline(args) + "\n\n")
+            log.flush()
+            proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            deadline = time.time() + 900
+            while True:
+                if proc.poll() is not None:
+                    raise RuntimeError("llama-server exited while loading:\n" + self.log_tail(25))
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as r:
+                        if r.status == 200:
+                            break
+                except OSError:
+                    pass
+                if time.time() > deadline:
+                    proc.kill()
+                    raise RuntimeError("llama-server did not become ready in 15 minutes")
+                time.sleep(0.5)
+            time.sleep(1)
+            used = max(0, free_before - fit.hardware()["vram_free"])
+            self.current = {"model": mid, "fork": fork.name, "proc": proc, "port": port,
+                            "inflight": 0, "args": args, "plan": plan, "vram_used": used}
+        except Exception as e:
+            self.error = f"{mid}: {e}"
+            raise
+        finally:
+            self.loading = None

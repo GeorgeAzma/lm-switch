@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lm-switch</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<aside class="rail">
+  <input id="q" class="search" placeholder="Search models" autocomplete="off" spellcheck="false">
+  <div id="lib" class="rows"></div>
+  <div id="hub" class="rows"></div>
+  <button id="endpoint" class="endpoint"></button>
+</aside>
+
+<main class="chat">
+  <button id="new-chat" class="new-chat" hidden>New chat</button>
+  <div id="msgs" class="msgs"></div>
+  <form id="composer" class="composer">
+    <textarea id="input" rows="1" placeholder="Message"></textarea>
+    <button id="send" class="send" aria-label="Send"><svg viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>
+  </form>
+</main>
+
+<div id="pop" class="pop" hidden></div>
+<div id="toast" class="toast"></div>
+<script src="/app.js"></script>
+</body>
+</html>
