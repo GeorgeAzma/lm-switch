@@ -119,4 +119,7 @@ def is_adapter(filename):
 
 
 def is_projector(filename):
-    return "mmproj" in filename.lower()
+    """The vision/audio encoder beside a model: "mmproj-...", or a name ending in "-vision" / "-clip"
+    (a quant may follow). "Llama-3.2-11B-Vision-Instruct" is a model, not a projector."""
+    return "mmproj" in filename.lower() or bool(re.search(
+        r"[-_.](?:vision|clip|projector)(?:[-_.](?:f16|bf16|f32|q\d\w*))?(?:\.gguf)?$", filename, re.I))
