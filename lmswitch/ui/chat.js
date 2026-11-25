@@ -100,7 +100,7 @@ function paint(el, m) {
   if (!m.pending) kids.push(h("div", { cls: "tools" }, versions(m),
     tool("retry", "Retry", () => retry(m)), tool("copy", "Copy", () => copyText(m.content)),
     modelCaps().includes("speech") && m.content && tool("speak", "Read aloud", ev => speak(m, ev.currentTarget)),
-    m.meta && h("span", { cls: "meta" }, m.meta)));
+    m.meta && h("span", { cls: "meta", "data-tip": m.metaTip || null }, m.meta)));
   el.replaceChildren(...kids);
 }
 function renderChat() { $("#msgs").replaceChildren(...[sysLine(), ...path().map(msgEl)].filter(Boolean)); save(); scrollEnd(); }
@@ -165,7 +165,7 @@ async function generate(m) {
   const el = $("#msgs").lastChild;
   const hist = path(); hist.pop();
   streaming = new AbortController(); sendIcon();
-  let tFirst = 0, n = 0;
+  let tFirst = 0, n = 0, tm = null;
   try {
     const r = await fetch("/v1/chat/completions", { method: "POST", signal: streaming.signal, headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model, stream: true, messages: hist.map(x => ({ role: x.role, content: x.role === "user" ? apiContent(x) : x.content })) }) });
@@ -179,7 +179,8 @@ async function generate(m) {
       const lines = buf.split("\n"); buf = lines.pop();
       for (const l of lines) {
         if (!l.startsWith("data: ") || l === "data: [DONE]") continue;
-        const d = JSON.parse(l.slice(6)).choices?.[0]?.delta || {};
+        const j = JSON.parse(l.slice(6)), d = j.choices?.[0]?.delta || {};
+        if (j.timings) tm = j.timings;           // llama-server's own count: prompt read, cache hits, drafts
         if (!tFirst && (d.content || d.reasoning_content)) tFirst = performance.now();
         if (d.reasoning_content) { m.reasoning = (m.reasoning || "") + d.reasoning_content; n++; }
         if (d.content) { if (m.reasoning && !m.thinkMs) m.thinkMs = performance.now() - tFirst; m.content += d.content; n++; }
@@ -188,12 +189,25 @@ async function generate(m) {
       frame = requestAnimationFrame(() => { const near = $("#msgs").scrollHeight - $("#msgs").scrollTop - $("#msgs").clientHeight < 80; paint(el, m); if (near) scrollEnd(); });
     }
     if (m.reasoning && !m.thinkMs) m.thinkMs = performance.now() - tFirst;
-    if (tFirst) m.meta = `${(n / ((performance.now() - tFirst) / 1000)).toFixed(1)} tok/s`;
+    if (tm) [m.meta, m.metaTip] = stats(tm);
+    else if (tFirst) m.meta = `${(n / ((performance.now() - tFirst) / 1000)).toFixed(1)} tok/s`;
   } catch (err) {
     if (err.name !== "AbortError") m.error = err.message;
   }
   m.pending = false; streaming = null; paint(el, m); save(); sendIcon();
   refresh(true);
+}
+
+// one quiet line: how fast it answered, how much it wrote, how long reading the prompt took and what the cache saved
+const secs = ms => ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`;
+const toks = x => x >= 1000 ? `${(x / 1000).toFixed(x < 10000 ? 1 : 0)}k` : String(x);
+function stats(t) {
+  const line = [`${t.predicted_per_second.toFixed(1)} tok/s`, `${toks(t.predicted_n)} tokens`];
+  if (t.prompt_n) line.push(`read ${toks(t.prompt_n)} in ${secs(t.prompt_ms)}`);
+  if (t.cache_n) line.push(`${toks(t.cache_n)} cached`);
+  if (t.draft_n) line.push(`${Math.round(100 * t.draft_n_accepted / t.draft_n)}% drafts kept`);
+  const tip = [`Reading ${Math.round(t.prompt_per_second || 0)} tok/s`, `writing ${secs(t.predicted_ms)}`].join(", ");
+  return [line.join(" · "), tip];
 }
 
 // ---------------------------------------------------------------- read aloud
