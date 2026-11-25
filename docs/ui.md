@@ -21,8 +21,8 @@ One screen: the conversation fills the window, and a library rail lists models.
   Trash is emptied on the next start.
 - **Endpoint** sits at the bottom of the rail. Click it to copy the URL and see the setups for other tools.
 - **Settings** belong to the model: click the model you're already on and its settings open under its row,
-  grouped by intent ("Answers", "Memory", "Speed"). Each row is its value, with a hairline under it showing where it sits in its
-  whole range (the notch is the default): drag it (Shift finer and unsnapped), turn the wheel over it, double-click to type,
+  grouped by intent ("Answers", "Memory", "Speed"). Each row is its value, with a slider under it (groove, fill, knob) over its
+  whole range; the dot in the groove is the default: drag it (Shift finer and unsnapped), turn the wheel over it, double-click to type,
   right-click for the default. Values snap to sensible stops (powers of two for batches, a detent at the
   default). Ranges are real: context up to the training length, max length up to the context (its end is ∞),
   GPU layers up to the layer count (its end is "all"). Memory rows show what they cost (context, each cache half). Dragging back onto

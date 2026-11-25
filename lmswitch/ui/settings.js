@@ -1,4 +1,4 @@
-// Model settings: each row is its value, drawn on a track of its whole range with a mark at the default.
+// Model settings: each row is its value, with a slider under it over the whole range (the dot is the default).
 // Drag the row (Shift finer, no snapping), wheel over it, double-click to type, right-click for the default.
 // Choices change on click; long lists also scrub by drag or wheel.
 const samp = (m, k, d) => m.shape?.sampling?.[k] ?? d;
@@ -116,10 +116,10 @@ function setRow(m, d) {
     return x;
   };
   row.classList.add("num");
-  const track = h("i", { cls: "fill" }), mark = h("i", { cls: "mark" });
-  row.append(h("i", { cls: "track" }, track, mark));
+  const track = h("i", { cls: "fill" }), mark = h("i", { cls: "mark" }), knob = h("i", { cls: "knob" });
+  row.append(h("i", { cls: "track" }, track, mark, knob));
   const paint = () => {
-    track.style.width = (toT(v) * 100).toFixed(2) + "%";
+    track.style.width = knob.style.left = (toT(v) * 100).toFixed(2) + "%";
     mark.style.left = (toT(def) * 100).toFixed(2) + "%";
     mark.hidden = def == null && !d.top;
   };
