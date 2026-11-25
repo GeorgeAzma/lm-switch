@@ -4,6 +4,7 @@ import http.client
 import json
 import mimetypes
 import os
+import socket
 import threading
 import traceback
 import urllib.parse
@@ -163,14 +164,20 @@ def make_handler(app: core.App):
                 ids = list(app.scan())
                 return self.send({"object": "list", "data": [
                     {"id": i, "object": "model", "owned_by": "local", "created": 0} for i in ids]})
+            if self.headers.get("Upgrade", "").lower() == "websocket":
+                return self.websocket(path, query)
             body = self.body()
-            name = ""
+            name, data = "", None
             if body:
                 try:
-                    name = json.loads(body).get("model", "")
+                    data = json.loads(body)
+                    name = data.get("model", "")
                 except (ValueError, AttributeError):
-                    pass
+                    data = None
             port = app.runner.acquire(name)
+            if isinstance(data, dict) and method == "POST":
+                data = app.request_defaults(app.runner.current["model"], path, data)
+                body = json.dumps(data).encode()
             try:
                 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3600)
                 hdrs = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
@@ -188,6 +195,39 @@ def make_handler(app: core.App):
                 conn.close()
             finally:
                 app.runner.release()
+
+        def websocket(self, path, query):
+            """/v1/realtime: after the handshake, bytes go both ways untouched."""
+            name = dict(urllib.parse.parse_qsl(query)).get("model", "")
+            port = app.runner.acquire(name)
+            up = None
+            try:
+                up = socket.create_connection(("127.0.0.1", port))
+                head = [f"GET {path}{'?' + query if query else ''} HTTP/1.1", f"Host: 127.0.0.1:{port}"]
+                head += [f"{k}: {v}" for k, v in self.headers.items() if k.lower() != "host"]
+                up.sendall(("\r\n".join(head) + "\r\n\r\n").encode())
+                down = self.connection
+
+                def pipe(a, b):
+                    try:
+                        while d := a.recv(65536):
+                            b.sendall(d)
+                    except OSError:
+                        pass
+                    for s in (a, b):
+                        try:
+                            s.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                t = threading.Thread(target=pipe, args=(up, down), daemon=True)
+                t.start()
+                pipe(down, up)
+                t.join()
+            finally:
+                if up:
+                    up.close()
+                app.runner.release()
+                self.close_connection = True
 
     return H
 

@@ -20,3 +20,27 @@ One screen: the conversation fills the window, and a library rail lists models.
 - **Delete** is undoable: files go to `data/trash` and come back with Ctrl+Z / the toast's Undo.
   Trash is emptied on the next start.
 - **Endpoint** sits at the bottom of the rail. Click it to copy the URL and see the setups for other tools.
+- **Settings** belong to the model: click the model you're already on and its settings open under its row,
+  grouped by intent ("Answers", "Speed and memory"). Each row is its value: drag it (Shift finer), turn the
+  wheel over it, double-click to type, right-click for the default. Choices change on click. Defaults show
+  in quiet ink and come from the GGUF (`general.sampling.*`). Ctrl+K finds settings by name or by the words
+  other apps use (temp, ngl, ctk, reasoning…). Load settings restart the server on the next request;
+  answer settings are filled into every request that leaves them out, so other clients get them too.
+
+## What the main area is
+
+It follows the model kind (from the GGUF: `decision.type` → decide, `pooling_type` → embed / rerank).
+
+- **Chat.** The conversation is a tree. Edit a prompt in place (Enter sends it as a new version) or retry an
+  answer, and `‹ n/m ›` steps between versions. ↑ at the start of the composer recalls earlier prompts.
+  Drop, paste or attach images, audio, video and text files; audio becomes 16 kHz WAV in the browser.
+  The mic records a clip into the message; the voice button holds a live conversation over `/v1/realtime`
+  (a pause ends your turn, talking over the answer stops it). Answers can be read aloud with `/v1/audio/speech`.
+  Buttons appear only when the model can use them (capabilities come from the projector header, then
+  from the running server's own `/v1/models`). Kept in IndexedDB.
+- **Decide** (decision models, `/v1/systemone`). A scene (camera, pictures, text) and a list of questions,
+  each Yes or no, Pick, or Rate, answered as probability bars. With the camera on, every answer is asked
+  again on the next frame.
+- **Embed** (embedding and reranking models). One text per line, ranked against a query; the query may be
+  arithmetic (`king - man + woman`), and the words used go last. A map places the texts by meaning (PCA),
+  a grid shows every pair's similarity, and the text least like the others is warm.

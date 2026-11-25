@@ -41,6 +41,14 @@ To add more model folders (e.g. your LM Studio folder), add them to `model_dirs`
   ```powershell
   $env:ANTHROPIC_BASE_URL = "http://127.0.0.1:4545"; $env:ANTHROPIC_AUTH_TOKEN = "local"; $env:ANTHROPIC_MODEL = "<model>"; claude
   ```
+  Claude Code's own prompt is about 20k tokens, so give the model 32k context or more.
+* **DeepSeek Harness** (`dsh`): Settings → Models → Add model provider → Custom model API, base URL
+  `http://127.0.0.1:4545/v1`, protocol OpenAI Chat Completions, then "Fetch available models".
+
+Per-model settings (temperature, system prompt, thinking…) are filled into any request that doesn't
+set them, so every client gets them. Images, audio and video go in the usual OpenAI content parts;
+`/v1/embeddings`, `/v1/rerank`, `/v1/audio/speech`, `/v1/systemone` and the `/v1/realtime` WebSocket
+pass through to the loaded model.
 
 ## Layout
 

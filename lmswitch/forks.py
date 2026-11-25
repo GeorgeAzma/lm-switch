@@ -18,6 +18,10 @@ import time
 ARCH_RE = re.compile(r'\{\s*LLM_ARCH_\w+\s*,\s*"([^"]+)"\s*\}')
 TYPE_RE = re.compile(r"\bGGML_TYPE_(\w+)\s*=\s*(\d+)")
 FLAG_RE = re.compile(r'"(--?[a-z][a-z0-9-]*)"')
+# option values and routes we act on, found as string literals in the source
+FEATURES = ("draft-mtp", "input_audio", "input_video", "/v1/audio/speech", "/v1/realtime", "/v1/systemone",
+            "/v1/messages", "/v1/embeddings", "/v1/rerank")
+SCAN = 2                     # bump when _scan learns something new; built forks are rescanned
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -55,6 +59,10 @@ class Fork:
         if os.path.exists(self.info_path):
             with open(self.info_path) as f:
                 self.info = json.load(f)
+            if self.info.get("scan") != SCAN and os.path.isdir(self.src):
+                self.info.update(self._scan())
+                with open(self.info_path, "w") as f:
+                    json.dump(self.info, f)
 
     # -------------------------------------------------------------- facts
     @property
@@ -167,9 +175,8 @@ class Fork:
         types = sorted({int(n) for _, n in TYPE_RE.findall(read("ggml/include/ggml.h"))})
         cli = read("common/*.cpp", "tools/server/*.cpp", "examples/server/*.cpp")
         flags = sorted(set(FLAG_RE.findall(cli)))
-        # option values we act on (e.g. --spec-type draft-mtp for models with an MTP head)
-        features = [v for v in ("draft-mtp",) if f'"{v}"' in cli]
-        return {"archs": archs, "types": types, "flags": flags, "features": features}
+        features = [v for v in FEATURES if f'"{v}"' in cli]
+        return {"archs": archs, "types": types, "flags": flags, "features": features, "scan": SCAN}
 
     def remove(self):
         shutil.rmtree(self.dir, ignore_errors=True)

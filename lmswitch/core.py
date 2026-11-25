@@ -13,6 +13,12 @@ from . import fit, forks, gguf, hf
 
 MAINLINE = {"url": "https://github.com/ggml-org/llama.cpp", "ref": "master"}
 
+# per-model settings. Load settings restart the server; request settings are filled into
+# requests that leave them out, so every client gets them without a restart.
+LOAD_KEYS = ("fork", "ctx", "args", "ngl", "kv", "fa", "batch", "threads", "mtp")
+REQUEST_KEYS = ("temperature", "top_p", "top_k", "min_p", "repeat_penalty", "presence_penalty",
+                "max_tokens", "seed", "system", "thinking", "thinking_budget")
+
 
 class App:
     def __init__(self, home):
@@ -155,13 +161,36 @@ class App:
             return {**m, "error": f"unreadable GGUF: {e}", "settings": s}
         shape = fit.describe(heads, sum(sz for _, sz in heads))
         info = self.evaluate(shape, s, hw, os.path.getsize(m["projector"]) if m["projector"] else 0)
+        info["caps"] = self.caps(m, shape, self.forks.get(info["fork"]))
         return {**m, **self.with_suggestion(info, self.repo_of(m)), "settings": s}
+
+    def caps(self, m, shape, fork):
+        """What the model takes and gives besides text. The running server's own report wins."""
+        if m["id"] in self.runner.live_caps:
+            return self.runner.live_caps[m["id"]]
+        c = []
+        if m["projector"]:
+            try:
+                pm = self._header(m["projector"])["meta"]
+            except Exception:  # noqa: BLE001
+                pm = {}
+            has = lambda f: not fork or fork.has_feature(f)
+            if pm.get("clip.has_vision_encoder"):
+                c += ["image"] + (["video"] if has("input_video") and shutil.which("ffmpeg") else [])
+            if pm.get("clip.has_audio_encoder") and has("input_audio"):
+                c += ["audio"]
+            if pm.get("clip.has_gen_audio_encoder"):
+                c += ["speech"]
+        if "audio" in c and fork and fork.has_feature("/v1/realtime"):
+            c += ["voice"]
+        return c
 
     def evaluate(self, shape, settings, hw, extra=0):
         fork, why = self.pick_fork(shape, settings.get("fork"))
         moe_ok = not fork or fork.has_flag("--n-cpu-moe")
-        ctx = settings.get("ctx") or fit.auto_ctx(shape, hw, extra)
-        p = fit.plan(shape, ctx, hw, extra, moe_offload=moe_ok)
+        kv = settings.get("kv", "f16")
+        ctx = settings.get("ctx") or fit.auto_ctx(shape, hw, extra, kv)
+        p = fit.plan(shape, ctx, hw, extra, moe_offload=moe_ok, kv_type=kv, ngl=settings.get("ngl"))
         shape = {k: v for k, v in shape.items() if k not in ("layer_bytes", "expert_bytes", "types")}
         return {"shape": shape, "plan": p, "fork": fork.name if fork else None, "fork_reason": why}
 
@@ -212,14 +241,55 @@ class App:
         return self._trash(m["files"], back)
 
     def set_model(self, mid, settings):
+        """None (or empty) puts a setting back to its default."""
         s = self.cfg["models"].setdefault(mid, {})
-        for k in ("fork", "ctx", "args"):
+        for k in LOAD_KEYS + REQUEST_KEYS:
             if k in settings:
                 if settings[k] in (None, "", []):
                     s.pop(k, None)
                 else:
                     s[k] = settings[k]
+        if not s:
+            self.cfg["models"].pop(mid)
         self.save()
+        cur = self.runner.current
+        if cur and cur["model"] == mid and cur["sig"] != load_sig(self.cfg["models"].get(mid, {})):
+            threading.Thread(target=lambda: _quiet(self.runner.load, mid), daemon=True).start()
+
+    def request_defaults(self, mid, path, body):
+        """Fill the model's request settings into a request that doesn't set them itself."""
+        s = self.cfg["models"].get(mid, {})
+        if not s or not isinstance(body, dict):
+            return body
+        anthropic = path.startswith("/v1/messages")
+        for k in ("temperature", "top_p", "top_k", "min_p", "repeat_penalty", "presence_penalty", "seed"):
+            if k in s and k not in body:
+                body[k] = s[k]
+        if "max_tokens" in s and "max_tokens" not in body and "max_completion_tokens" not in body:
+            body["max_tokens"] = s["max_tokens"]
+        if "thinking" in s:
+            kw = body.setdefault("chat_template_kwargs", {})
+            kw.setdefault("enable_thinking", bool(s["thinking"]))
+        if "thinking_budget" in s and "thinking_budget_tokens" not in body and "reasoning_budget_tokens" not in body:
+            body["thinking_budget_tokens"] = s["thinking_budget"]
+        if s.get("system"):
+            if anthropic and not body.get("system"):
+                body["system"] = s["system"]
+            elif not anthropic and isinstance(body.get("messages"), list) and \
+                    not any(isinstance(m, dict) and m.get("role") in ("system", "developer") for m in body["messages"]):
+                body["messages"] = [{"role": "system", "content": s["system"]}] + body["messages"]
+        return body
+
+
+def load_sig(settings):
+    return json.dumps({k: settings[k] for k in LOAD_KEYS if k in settings}, sort_keys=True)
+
+
+def _quiet(fn, *a):
+    try:
+        fn(*a)
+    except Exception:  # noqa: BLE001 - the error is recorded on the runner
+        pass
 
 
 def fork_name(url):
@@ -243,6 +313,7 @@ class Runner:
         self.current = None      # {model, fork, proc, port, inflight, args, plan}
         self.loading = None
         self.error = None
+        self.live_caps = {}      # model id -> modalities the server reported when it loaded
         self.log_path = os.path.join(app.home, "server.log")
 
     def public(self):
@@ -271,11 +342,16 @@ class Runner:
         """Ensure `name` is loaded; returns its port. Must be paired with release()."""
         mid = self.resolve(name)
         with self.cond:
-            while self.current and self.current["model"] != mid and self.current["inflight"]:
-                self.cond.wait()
-            alive = self.current and self.current["proc"].poll() is None
-            if not (alive and self.current["model"] == mid):
+            while True:
+                c = self.current
+                if c and c["proc"].poll() is None and c["model"] == mid and \
+                        c["sig"] == load_sig(self.app.cfg["models"].get(mid, {})):
+                    break
+                if c and c["inflight"]:           # another model or old settings: let it finish
+                    self.cond.wait()
+                    continue
                 self._start(mid)
+                break
             self.current["inflight"] += 1
             return self.current["port"]
 
@@ -309,14 +385,24 @@ class Runner:
         time.sleep(1)                            # let the driver report the freed VRAM
 
     @staticmethod
-    def default_args(fork, shape, plan):
-        """Sensible defaults, each only if this build understands it."""
-        a = []
-        if fork.has_flag("--jinja"):
+    def default_args(fork, shape, plan, s=None):
+        """Sensible defaults, each only if this build understands it, then the model's load settings."""
+        s, a = s or {}, []
+        kind = shape.get("kind")
+        if fork.has_flag("--jinja") and kind == "chat":
             a += ["--jinja"]                         # use the model's own chat template (tools, reasoning)
         if fork.has_flag("--parallel"):
             a += ["--parallel", "1"]                 # one user: one slot, all KV for one conversation
-        if shape.get("mtp") and plan["mode"] != "cpu" and fork.has_feature("draft-mtp"):
+        if kind in ("embed", "rerank"):
+            # a whole input is embedded in one batch, so the batch is the longest input
+            n = str(min(plan["ctx"], 8192))
+            a += ["--rerank" if kind == "rerank" else "--embedding", "-b", n, "-ub", n]
+        if s.get("kv") and fork.has_flag("-ctk"):
+            a += ["-ctk", s["kv"], "-ctv", s["kv"]]
+        for key, flag in (("fa", "-fa"), ("batch", "-b"), ("threads", "-t")):
+            if key in s and fork.has_flag(flag):
+                a += [flag, str(s[key])]
+        if s.get("mtp", True) and shape.get("mtp") and plan["mode"] != "cpu" and fork.has_feature("draft-mtp"):
             # built-in multi-token-prediction head: ~1.5x faster decode on GPU, same output
             a += ["--spec-type", "draft-mtp", "--spec-draft-n-max", "3", "--spec-draft-p-min", "0.1"]
         return a
@@ -341,7 +427,7 @@ class Runner:
                 args += ["--n-cpu-moe", str(plan["n_cpu_moe"])]
             if m["projector"] and fork.has_flag("--mmproj"):
                 args += ["--mmproj", m["projector"]]
-            args += self.default_args(fork, info["shape"], plan)
+            args += self.default_args(fork, info["shape"], plan, s)
             args += fork.cfg.get("server_args", []) + s.get("args", [])
 
             log = open(self.log_path, "w", encoding="utf-8")
@@ -365,8 +451,22 @@ class Runner:
                 time.sleep(0.5)
             time.sleep(1)
             used = max(0, free_before - fit.hardware()["vram_free"])
-            self.current = {"model": mid, "fork": fork.name, "proc": proc, "port": port,
-                            "inflight": 0, "args": args, "plan": plan, "vram_used": used}
+            self.live_caps.pop(mid, None)
+            try:                                     # the server knows its modalities best
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=5) as r:
+                    d = json.load(r)
+                arch = next((x.get("architecture") for x in d.get("data", []) + d.get("models", [])
+                             if isinstance(x, dict) and x.get("architecture")), None)
+                if arch:
+                    ins, outs = arch.get("input_modalities", []), arch.get("output_modalities", [])
+                    c = [x for x in ("image", "video", "audio") if x in ins] + (["speech"] if "audio" in outs else [])
+                    if "audio" in ins and fork.has_feature("/v1/realtime"):
+                        c.append("voice")
+                    self.live_caps[mid] = c
+            except (OSError, ValueError):
+                pass
+            self.current = {"model": mid, "fork": fork.name, "proc": proc, "port": port, "inflight": 0,
+                            "args": args, "plan": plan, "vram_used": used, "sig": load_sig(s)}
         except Exception as e:
             self.error = f"{mid}: {e}"
             raise

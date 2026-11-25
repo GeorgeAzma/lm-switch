@@ -118,7 +118,7 @@ function fitBar({ fixed, per, ctx, auto, max, onSet, progress, loading }) {
 // a wheel gesture belongs to the element it started over
 let wheelOwner = null, wheelAt = 0;
 addEventListener("wheel", e => {
-  if (performance.now() - wheelAt > 300) wheelOwner = e.target.closest(".bar, .ctx");
+  if (performance.now() - wheelAt > 300) wheelOwner = e.target.closest(".bar, .ctx, .set.num");
   wheelAt = performance.now();
 }, { capture: true, passive: true });
 
@@ -132,7 +132,7 @@ let libKey = "";
 function renderLib() {
   const lib = $("#lib"), filter = q();
   // rebuild only when something shown changed, so hover and clicks aren't disturbed
-  const key = JSON.stringify([MODELS, S.downloads, S.runner, S.forks, sel, filter, Math.round(cap() / 2 ** 26)]);
+  const key = JSON.stringify([MODELS, S.downloads, S.runner, S.forks, sel, openSet, filter, Math.round(cap() / 2 ** 26)]);
   if (key === libKey) return;
   libKey = key;
   const rows = [];
@@ -147,7 +147,11 @@ function renderLib() {
       h("button", { cls: "x", title: "Cancel", onclick: () => api(`/api/downloads?id=${enc(d.id)}`, undefined, "DELETE").then(() => refresh()).catch(fail) }, "×")));
   }
   for (const m of MODELS) if (!filter || matches(m.id, filter)) rows.push(modelRow(m));
+  const cm = MODELS.find(m => m.id === current());
+  const found = filter && cm && !cm.error ? setRows(cm, filter) : [];
+  if (found.length) rows.push(h("div", { cls: "section" }, cm.id), h("div", { cls: "sets" }, found));
   lib.replaceChildren(...rows);
+  showView(); renderTools();
   if (!MODELS.length && !S.downloads.length && !filter && document.activeElement === document.body) $("#q").focus();
   $("#send").disabled = !current() && !streaming;
 }
@@ -162,9 +166,9 @@ function modelRow(m) {
     : building ? h("span", { cls: "eng", onclick: e => enginePop(e, m) }, `building ${building.name}` + (building.progress != null ? ` ${Math.round(building.progress * 100)}%` : ""))
     : h("span", { cls: "eng bad", title: m.fork_reason, onclick: e => enginePop(e, m) }, "no engine");
   const row = h("div", { cls: "row" + (current() === m.id ? " on" : ""), style: "cursor:pointer",
-    onclick: e => e.target.closest(".bar, .ctx, .eng, .x, .err, pre") || choose(m) },
+    onclick: e => e.target.closest(".bar, .ctx, .eng, .x, .err, pre, .sets") || choose(m) },
     h("div", { cls: "top" },
-      h("span", { cls: "name", title: m.shape ? `${m.shape.arch} · ${size(m.shape.total_bytes)}` : null, }, m.id),
+      h("span", { cls: "name", title: m.shape ? [m.shape.arch, size(m.shape.total_bytes), ...(m.caps || [])].join(" · ") : null, }, m.id),
       eng),
     m.error ? h("div", { cls: "err" }, m.error) : p && fitBar({
       fixed: p.fixed, per: p.per_token, ctx: p.ctx, auto: !s.ctx, max: m.shape.n_ctx_train, loading,
@@ -174,15 +178,19 @@ function modelRow(m) {
       const el = ev.currentTarget; if (el.nextSibling?.tagName === "PRE") return el.nextSibling.remove();
       el.after(h("pre", {}, (await api("/api/server-log")).log)); busy++; setTimeout(() => busy--, 15000);
     } }, failed.split("\n")[0]),
-    h("button", { cls: "x", title: "Delete", onclick: () => del(m) }, "×"));
+    h("button", { cls: "x", title: "Delete", onclick: () => del(m) }, "×"),
+    openSet === m.id && current() === m.id && !m.error && h("div", { cls: "sets" }, setRows(m)));
   if (loaded) row.querySelector(".name").prepend(h("span", { cls: "dot", style: "display:inline-block;margin-right:8px;vertical-align:middle", title: "Loaded" }));
   return row;
 }
 
+// clicking the model you're on opens its settings; clicking again closes them
+let openSet = "";
 function choose(m) {
+  openSet = current() === m.id && openSet !== m.id ? m.id : "";
   sel = localStorage.sel = m.id;
   if (m.fork && S.runner.current?.model !== m.id && S.runner.loading !== m.id) api("/api/load", { model: m.id }).catch(fail);
-  renderLib(); $("#input").focus();
+  renderLib(); if (!openSet) $("#input").focus();
 }
 
 async function setModel(m, patch, msg) {
@@ -329,105 +337,4 @@ async function download(repo, g, info) {
   refresh(true);
 }
 
-// ---------------------------------------------------------------- chat
-let chat = JSON.parse(localStorage.chat || "[]"), streaming = null;
-const save = () => { localStorage.chat = JSON.stringify(chat); $("#new-chat").hidden = !chat.length; };
-
-function md(src) {
-  const esc = s => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
-  const inline = s => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
-    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
-  const out = [];
-  src.split(/(```[^\n]*\n[\s\S]*?(?:```|$))/).forEach(part => {
-    if (part.startsWith("```")) return out.push(`<pre><code>${esc(part.replace(/^```[^\n]*\n/, "").replace(/```$/, ""))}</code></pre>`);
-    for (const block of part.split(/\n{2,}/)) {
-      const b = block.trim(); if (!b) continue;
-      const hd = b.match(/^(#{1,4})\s+(.*)$/);
-      if (hd && !b.includes("\n")) { out.push(`<h3>${inline(hd[2])}</h3>`); continue; }
-      const lines = b.split("\n");
-      if (lines.every(l => /^\s*([-*]|\d+\.)\s+/.test(l))) {
-        const tag = /^\s*\d/.test(lines[0]) ? "ol" : "ul";
-        out.push(`<${tag}>${lines.map(l => `<li>${inline(l.replace(/^\s*([-*]|\d+\.)\s+/, ""))}</li>`).join("")}</${tag}>`);
-      } else out.push(`<p>${lines.map(inline).join("<br>")}</p>`);
-    }
-  });
-  return out.join("");
-}
-
-function msgEl(m) {
-  if (m.role === "user") return h("div", { cls: "msg user" }, m.content);
-  const el = h("div", { cls: "msg bot" });
-  paint(el, m);
-  return el;
-}
-function paint(el, m) {
-  const kids = [];
-  if (m.reasoning) {
-    const d = h("details", { cls: "think" }, h("summary", {}, m.thinkMs ? `Thought for ${Math.max(1, Math.round(m.thinkMs / 1000))}s` : "Thinking…"), h("div", {}, m.reasoning));
-    if (el.querySelector("details")?.open) d.open = true;
-    kids.push(d);
-  }
-  const body = h("div", {}); body.innerHTML = md(m.content || ""); kids.push(body);
-  if (m.error) kids.push(h("div", { cls: "err" }, m.error));
-  if (m.pending && !m.content) kids.push(h("span", { cls: "caret" }));
-  if (m.meta) kids.push(h("div", { cls: "meta" }, m.meta));
-  el.replaceChildren(...kids);
-}
-function renderChat() { $("#msgs").replaceChildren(...chat.map(msgEl)); save(); scrollEnd(); }
-const scrollEnd = () => { const m = $("#msgs"); m.scrollTop = m.scrollHeight; };
-
-$("#new-chat").onclick = () => {
-  const prev = chat; chat = []; renderChat();
-  const undo = () => { chat = prev; renderChat(); }; did(undo); toast("New chat", undo);
-};
-const input = $("#input");
-input.oninput = () => { input.style.height = "auto"; input.style.height = input.scrollHeight + "px"; };
-input.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#composer").requestSubmit(); } };
-
-$("#composer").onsubmit = async e => {
-  e.preventDefault();
-  if (streaming) return streaming.abort();
-  const text = input.value.trim();
-  const model = current();
-  if (!text || !model) return;
-  input.value = ""; input.oninput();
-  chat.push({ role: "user", content: text });
-  const m = { role: "assistant", content: "", pending: true };
-  chat.push(m); renderChat();
-  const el = $("#msgs").lastChild;
-  streaming = new AbortController();
-  $("#send").classList.add("stop"); $("#send").innerHTML = '<svg viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>';
-  let t0 = performance.now(), tFirst = 0, n = 0;
-  try {
-    const r = await fetch("/v1/chat/completions", { method: "POST", signal: streaming.signal, headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, stream: true, messages: chat.slice(0, -1).map(({ role, content }) => ({ role, content })) }) });
-    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error?.message || j.error || r.statusText); }
-    const rd = r.body.getReader(), dec = new TextDecoder();
-    let buf = "", frame = 0;
-    for (;;) {
-      const { done, value } = await rd.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      const lines = buf.split("\n"); buf = lines.pop();
-      for (const l of lines) {
-        if (!l.startsWith("data: ") || l === "data: [DONE]") continue;
-        const d = JSON.parse(l.slice(6)).choices?.[0]?.delta || {};
-        if (!tFirst && (d.content || d.reasoning_content)) tFirst = performance.now();
-        if (d.reasoning_content) { m.reasoning = (m.reasoning || "") + d.reasoning_content; n++; }
-        if (d.content) { if (m.reasoning && !m.thinkMs) m.thinkMs = performance.now() - tFirst; m.content += d.content; n++; }
-      }
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => { const near = $("#msgs").scrollHeight - $("#msgs").scrollTop - $("#msgs").clientHeight < 80; paint(el, m); if (near) scrollEnd(); });
-    }
-    if (m.reasoning && !m.thinkMs) m.thinkMs = performance.now() - tFirst;
-    if (tFirst) m.meta = `${(n / ((performance.now() - tFirst) / 1000)).toFixed(1)} tok/s`;
-  } catch (err) {
-    if (err.name !== "AbortError") m.error = err.message;
-  }
-  m.pending = false; streaming = null; paint(el, m); save();
-  $("#send").classList.remove("stop"); $("#send").innerHTML = '<svg viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg>';
-  refresh(true);
-};
-
-renderChat();
 refresh(true);

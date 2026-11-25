@@ -10,3 +10,7 @@
 - Shallow fork clones have no build number, so llama.cpp's build fetches the *latest* upstream web UI, which can fail the fork's asset check (hit with PrismML-Eng/llama.cpp). Engines build with `-DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF`; lm-switch is the UI.
 - Measured: Bonsai 2.5 27B PTQ1_0-mtp at 16k context, `--parallel 1`, MTP on, uses 7.7 GiB on an RTX 3080 (decode ~40–46 tok/s, ~90% draft acceptance). The planner's overhead constants are calibrated to this.
 - The browser pane can run the page as hidden, which pauses the 1.5 s poll. Don't mistake an empty rail there for a bug in rendering.
+- Claude Code works through `/v1/messages` (tool use and `count_tokens` too). Its system prompt and tools take ~20k tokens, so give the model 32k+ context.
+- Embedding models need the whole input in one ubatch (`-b`/`-ub` ≥ longest input) or llama-server rejects it as too large. They also have no logits buffer, so the planner skips that term.
+- Per-request thinking: `chat_template_kwargs.enable_thinking` and `thinking_budget_tokens` work on llama-server without a restart; `--reasoning` would need one.
+- `/v1/realtime` has no server-side turn detection (`turn_detection: null`): the client decides when a turn ends (commit + response.create). Duplex models refuse commits.

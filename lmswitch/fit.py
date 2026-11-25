@@ -131,7 +131,11 @@ def describe(headers, total_size):
 
     tokens = meta.get("tokenizer.ggml.tokens")
     n_vocab = tokens["len"] if isinstance(tokens, dict) else len(tokens or [])
+    pooling = int(g("pooling_type", 0) or 0)     # 1 mean, 2 cls, 3 last, 4 rank
+    kind = ("decide" if g("decision.type") else "rerank" if pooling == 4 else "embed" if pooling else "chat")
     return {
+        "kind": kind,
+        "sampling": {k[17:]: v for k, v in meta.items() if k.startswith("general.sampling.")},
         "arch": arch,
         "name": meta.get("general.name"),
         "n_layer": n_layer,
@@ -156,11 +160,18 @@ _CTX_COMPUTE = 4096          # compute-buffer bytes per context token
 
 def _compute_buf(shape, ctx):
     # logits + activations for a 512-token batch; grows slowly with context
-    return 512 * shape["n_vocab"] * 4 + _CTX_COMPUTE * ctx + 128 * MB
+    logits = 0 if shape.get("kind") in ("embed", "rerank") else 512 * shape["n_vocab"] * 4
+    return logits + _CTX_COMPUTE * ctx + 128 * MB
 
 
-def plan(shape, ctx, hw, extra_bytes=0, moe_offload=True):
-    """Decide how to place the model. Returns dict with ngl / n_cpu_moe / mode / byte counts."""
+KV_BYTES = {"f16": 2, "q8_0": 34 / 32, "q4_0": 18 / 32}     # bytes per cached element
+
+
+def plan(shape, ctx, hw, extra_bytes=0, moe_offload=True, kv_type="f16", ngl=None):
+    """Decide how to place the model. Returns dict with ngl / n_cpu_moe / mode / byte counts.
+    `ngl` forces that many layers on the GPU."""
+    if kv_type != "f16":
+        shape = {**shape, "kv_per_token": int(shape["kv_per_token"] * KV_BYTES.get(kv_type, 2) / 2)}
     vram, ram_free = hw["vram_free"], hw["ram"]["free"]
     nl = shape["n_layer"]
     kv = shape["kv_per_token"] * ctx
@@ -172,9 +183,14 @@ def plan(shape, ctx, hw, extra_bytes=0, moe_offload=True):
             "vram_free": vram, "vram_total": hw["vram_total"], "ram_free": ram_free,
             "per_token": per_token, "fixed": need - per_token * ctx}
 
-    if not hw["gpus"]:
+    if not hw["gpus"] or ngl == 0:
         return {**base, "mode": "cpu", "ngl": 0, "n_cpu_moe": 0, "gpu_bytes": 0,
                 "fits": weights + kv < ram_free}
+    if ngl is not None and ngl < nl:
+        per = (sum(shape["layer_bytes"]) / nl if nl else 0) + kv / max(nl, 1)
+        gpu_bytes = int(ngl * per) + _compute_buf(shape, ctx) + GPU_OVERHEAD
+        return {**base, "mode": "partial", "ngl": ngl, "n_cpu_moe": 0, "gpu_bytes": gpu_bytes,
+                "fits": gpu_bytes <= vram and weights - ngl * per < ram_free}
     if need <= vram:
         return {**base, "mode": "gpu", "ngl": 999, "n_cpu_moe": 0, "gpu_bytes": need, "fits": True}
 
@@ -201,12 +217,12 @@ def plan(shape, ctx, hw, extra_bytes=0, moe_offload=True):
             "gpu_bytes": gpu_bytes if ngl else 0, "fits": cpu_bytes < ram_free}
 
 
-def auto_ctx(shape, hw, extra_bytes=0):
+def auto_ctx(shape, hw, extra_bytes=0, kv_type="f16"):
     """Largest standard context (<= training ctx, <= AUTO_CTX_MAX) that keeps the model fully on GPU,
     else the smallest reasonable one."""
     top = min(shape["n_ctx_train"], AUTO_CTX_MAX)
     steps = [c for c in CTX_STEPS if c <= top] or [top]
     for c in steps:
-        if plan(shape, c, hw, extra_bytes)["mode"] == "gpu":
+        if plan(shape, c, hw, extra_bytes, kv_type=kv_type)["mode"] == "gpu":
             return c
     return min(8192, top)
