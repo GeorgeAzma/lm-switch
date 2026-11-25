@@ -102,32 +102,59 @@ def describe(headers, total_size):
     expert = [int(x * scale) for x in expert]
     other = int(other * scale)
 
-    # KV cache bytes per token (f16), summed over layers
+    # KV cache bytes per token (f16), summed over layers. An MTP head is extra blocks at the end:
+    # it is not in the main cache, the draft context gets its own small one.
+    nextn = int(g("nextn_predict_layers", 0) or 0)
+    n_main = n_layer - nextn
     n_embd = g("embedding_length", 0) or 0
     n_head = g("attention.head_count", 0) or 0
     if isinstance(n_head, list):
         n_head = max(n_head) if n_head else 0
     hkv = g("attention.head_count_kv", n_head)
     hkv = hkv if isinstance(hkv, list) else [hkv] * n_layer
+    hkv = [int(x or 0) for x in hkv] + [0] * max(0, n_layer - len(hkv))
     k_len = g("attention.key_length", n_embd // n_head if n_head else 0)
     v_len = g("attention.value_length", k_len)
-    if g("attention.kv_lora_rank"):                      # MLA (DeepSeek-style): compressed KV
-        per_layer = (g("attention.kv_lora_rank") + (g("rope.dimension_count", 64) or 64)) * 2
-        kv_tok = per_layer * n_layer
+    # sliding-window layers keep only the window (plus one batch), whatever the context
+    swa_n = int(g("attention.sliding_window", 0) or 0)
+    pat = g("attention.sliding_window_pattern")
+    if not swa_n:
+        swa = [False] * n_layer
+    elif isinstance(pat, list):
+        swa = [bool(x) for x in pat] + [False] * n_layer
+    elif isinstance(pat, int) and pat > 1:
+        swa = [(i + 1) % pat != 0 for i in range(n_layer)]
     else:
-        # hybrid models (linear/SSM + attention) only keep KV for every Nth layer
-        every = g("full_attention_interval")
-        attn = [((i + 1) % every == 0) if every else True for i in range(n_layer)]
-        kv_tok = sum(int(h or 0) * (k_len + v_len) * 2 for h, a in zip(hkv[:n_layer], attn) if a)
+        swa = [False] * n_layer
+    # hybrid models (linear/SSM + attention) only keep KV for every Nth layer
+    every = g("full_attention_interval")
+    attn = [((i + 1) % every == 0) if every else True for i in range(n_layer)]
+    if g("attention.kv_lora_rank"):                      # MLA (DeepSeek-style): compressed latent, no V
+        k_tok = (g("attention.kv_lora_rank") + (g("rope.dimension_count", 64) or 64)) * 2 * n_main
+        v_tok = swa_tok = mtp_tok = 0
+    else:
+        full = [i for i in range(n_main) if attn[i] and hkv[i] and not swa[i]]
+        k_tok = sum(hkv[i] * k_len * 2 for i in full)
+        v_tok = sum(hkv[i] * v_len * 2 for i in full)
+        swa_tok = sum(hkv[i] * (k_len + v_len) * 2 for i in range(n_main) if attn[i] and swa[i])
+        mtp_tok = sum((hkv[i] or max(hkv)) * (k_len + v_len) * 2 for i in range(n_main, n_layer))
 
     # recurrent state (SSM / linear attention), fixed size per sequence, f32
     state = 0
     if g("ssm.state_size"):
         inner, d_state = g("ssm.inner_size", 0), g("ssm.state_size", 0)
         groups, conv = g("ssm.group_count", 1) or 1, g("ssm.conv_kernel", 4)
-        every = g("full_attention_interval")
-        n_rec = n_layer - (n_layer // every if every else 0)
-        state = n_rec * (inner * d_state + (conv - 1) * (inner + 2 * groups * d_state)) * 4
+        n_rec = n_main - (n_main // every if every else 0)
+        heads = g("ssm.time_step_rank", 0) or 0
+        # gated delta net (Qwen3.5-style hybrids) keeps a d x d matrix per head
+        s_bytes = heads * (inner // heads) ** 2 if heads and every else inner * d_state
+        state = n_rec * (s_bytes + (conv - 1) * (inner + 2 * groups * d_state)) * 4
+
+    # the input embedding table stays in system memory unless the output layer reuses it
+    names = {t["name"] for h, _ in headers for t in h["tensors"]}
+    embd_cpu = 0
+    if "output.weight" in names:
+        embd_cpu = int(gguf.tensor_sizes(headers[0][0], headers[0][1]).get("token_embd.weight", 0) * scale)
 
     tokens = meta.get("tokenizer.ggml.tokens")
     n_vocab = tokens["len"] if isinstance(tokens, dict) else len(tokens or [])
@@ -141,9 +168,17 @@ def describe(headers, total_size):
         "n_layer": n_layer,
         "n_ctx_train": int(g("context_length", 4096) or 4096),
         "n_vocab": n_vocab,
-        "kv_per_token": kv_tok,
+        "n_embd": n_embd,
+        "n_head": n_head,
+        "k_per_token": k_tok,
+        "v_per_token": v_tok,
+        "kv_per_token": k_tok + v_tok,
+        "swa_per_token": swa_tok,
+        "swa_window": swa_n,
+        "mtp_per_token": mtp_tok,
         "state_bytes": state,
-        "mtp": int(g("nextn_predict_layers", 0) or 0),
+        "embd_cpu": embd_cpu,
+        "mtp": nextn,
         "layer_bytes": layer,
         "expert_bytes": expert,
         "other_bytes": other,
@@ -154,75 +189,99 @@ def describe(headers, total_size):
 
 
 # ---------------------------------------------------------------- planning
+# Checked against llama.cpp's own buffer report (Qwen3 0.6B, LFM3 Omni 2B, Bonsai 27B on an RTX 3080):
+# KV, sliding-window KV and recurrent state are exact; the compute buffer is fitted with flash attention on.
 
-_CTX_COMPUTE = 4096          # compute-buffer bytes per context token
-
-
-def _compute_buf(shape, ctx):
-    # logits + activations for a 512-token batch; grows slowly with context
-    logits = 0 if shape.get("kind") in ("embed", "rerank") else 512 * shape["n_vocab"] * 4
-    return logits + _CTX_COMPUTE * ctx + 128 * MB
+KV_TYPES = ["f32", "f16", "bf16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl"]
+KV_BYTES = {"f32": 4, "f16": 2, "bf16": 2, "q8_0": 34 / 32, "q5_1": 24 / 32, "q5_0": 22 / 32,
+            "q4_1": 20 / 32, "q4_0": 18 / 32, "iq4_nl": 18 / 32}       # bytes per cached element
 
 
-KV_BYTES = {"f16": 2, "q8_0": 34 / 32, "q4_0": 18 / 32}     # bytes per cached element
+def _compute_buf(shape, ctx, ubatch=512, fa=True):
+    u = ubatch / 512
+    vocab = 0 if shape.get("kind") in ("embed", "rerank") else shape["n_vocab"]
+    b = 25 * MB + u * (vocab * 147 + (shape.get("n_embd") or 4096) * 20600)
+    if not fa:                                   # attention scores for one batch against the whole context
+        b += ubatch * ctx * (shape.get("n_head") or 32) * 4
+    return int(b)
 
 
-def plan(shape, ctx, hw, extra_bytes=0, moe_offload=True, kv_type="f16", ngl=None):
-    """Decide how to place the model. Returns dict with ngl / n_cpu_moe / mode / byte counts.
-    `ngl` forces that many layers on the GPU."""
-    if kv_type != "f16":
-        shape = {**shape, "kv_per_token": int(shape["kv_per_token"] * KV_BYTES.get(kv_type, 2) / 2)}
+def plan(shape, ctx, hw, extra_bytes=0, moe_offload=True, s=None):
+    """Place the model. `s` holds the load settings that change memory:
+    kv / kv_v (cache types), ngl, n_cpu_moe, kv_gpu, ubatch, fa, mtp.
+    Returns ngl / n_cpu_moe / mode and byte counts; vram_need(ctx) = fixed + per_token * ctx."""
+    s = s or {}
+    kb = KV_BYTES.get(s.get("kv") or "f16", 2) / 2
+    vb = KV_BYTES.get(s.get("kv_v") or s.get("kv") or "f16", 2) / 2
+    ub = int(s.get("ubatch") or 512)
+    fa = s.get("fa") != "off"
+    mtp = bool(shape.get("mtp")) and s.get("mtp", True) is not False and s.get("ngl") != 0
+    kv_tok = shape.get("k_per_token", shape["kv_per_token"] / 2) * kb + shape.get("v_per_token", shape["kv_per_token"] / 2) * vb
+    if mtp:
+        kv_tok += shape.get("mtp_per_token", 0) * (kb + vb) / 2
+    kv_fixed = shape.get("swa_per_token", 0) * (kb + vb) / 2 * (shape.get("swa_window", 0) + ub)
+    state = shape.get("state_bytes", 0) * (3 if mtp else 1)     # speculative drafts keep rollback copies
+    compute = _compute_buf(shape, ctx, ub, fa) * (1.8 if mtp else 1)   # the draft has its own graph
+    kv_gpu = s.get("kv_gpu", True) is not False
+    kv = int(kv_tok * ctx + kv_fixed)
+
     vram, ram_free = hw["vram_free"], hw["ram"]["free"]
     nl = shape["n_layer"]
-    kv = shape["kv_per_token"] * ctx
-    weights = shape["total_bytes"] + extra_bytes + shape.get("state_bytes", 0)
-    need = weights + kv + _compute_buf(shape, ctx) + GPU_OVERHEAD
-    # need(ctx) = fixed + per_token * ctx, so the UI can redraw fit live while a context is dragged
-    per_token = shape["kv_per_token"] + _CTX_COMPUTE
-    base = {"ctx": ctx, "vram_need": need, "kv_bytes": kv, "weights": weights,
+    weights = shape["total_bytes"] + extra_bytes - shape.get("embd_cpu", 0)
+    gpu_kv = kv if kv_gpu else 0
+    need = weights + state + gpu_kv + compute + GPU_OVERHEAD
+    per_token = (kv_tok if kv_gpu else 0) + (0 if fa else ub * (shape.get("n_head") or 32) * 4)
+    base = {"ctx": ctx, "vram_need": int(need), "kv_bytes": kv, "weights": weights,
             "vram_free": vram, "vram_total": hw["vram_total"], "ram_free": ram_free,
-            "per_token": per_token, "fixed": need - per_token * ctx}
+            "per_token": per_token, "fixed": int(need - per_token * ctx)}
+    ngl, cpu_moe = s.get("ngl"), s.get("n_cpu_moe")
+    layers = sum(shape["layer_bytes"])
+    layer = layers / nl if nl else 0
+    per_layer = layer + (gpu_kv + state) / max(nl, 1)
+    over = compute + GPU_OVERHEAD + weights - layers        # output layer and the rest stay on the GPU
 
     if not hw["gpus"] or ngl == 0:
         return {**base, "mode": "cpu", "ngl": 0, "n_cpu_moe": 0, "gpu_bytes": 0,
                 "fits": weights + kv < ram_free}
     if ngl is not None and ngl < nl:
-        per = (sum(shape["layer_bytes"]) / nl if nl else 0) + kv / max(nl, 1)
-        gpu_bytes = int(ngl * per) + _compute_buf(shape, ctx) + GPU_OVERHEAD
+        gpu_bytes = int(ngl * per_layer + over)
         return {**base, "mode": "partial", "ngl": ngl, "n_cpu_moe": 0, "gpu_bytes": gpu_bytes,
-                "fits": gpu_bytes <= vram and weights - ngl * per < ram_free}
+                "fits": gpu_bytes <= vram and weights - ngl * layer < ram_free}
+    if cpu_moe is not None and shape["moe"]:
+        cpu_bytes = sum(shape["expert_bytes"][max(0, nl - cpu_moe):]) if cpu_moe else 0
+        return {**base, "mode": "moe" if cpu_moe else "gpu", "ngl": 999, "n_cpu_moe": cpu_moe,
+                "gpu_bytes": int(need - cpu_bytes), "fits": need - cpu_bytes <= vram and cpu_bytes < ram_free}
     if need <= vram:
-        return {**base, "mode": "gpu", "ngl": 999, "n_cpu_moe": 0, "gpu_bytes": need, "fits": True}
+        return {**base, "mode": "gpu", "ngl": 999, "n_cpu_moe": 0, "gpu_bytes": int(need), "fits": True}
 
-    budget = vram - _compute_buf(shape, ctx) - GPU_OVERHEAD
+    budget = vram - compute - GPU_OVERHEAD
     # MoE: keep attention/dense parts on GPU, push expert weights of some layers to CPU
     if shape["moe"] and moe_offload:
-        dense = weights - sum(shape["expert_bytes"])
-        room = budget - dense - kv
+        dense = weights + state - sum(shape["expert_bytes"])
+        room = budget - dense - gpu_kv
         if room >= 0:
-            on_gpu, k = 0, 0
+            on, k = 0, 0
             for e in shape["expert_bytes"]:
-                if on_gpu + e > room:
+                if on + e > room:
                     break
-                on_gpu, k = on_gpu + e, k + 1
+                on, k = on + e, k + 1
             cpu_bytes = sum(shape["expert_bytes"][k:])
             return {**base, "mode": "moe", "ngl": 999, "n_cpu_moe": nl - k,
-                    "gpu_bytes": dense + kv + on_gpu + vram - budget, "fits": cpu_bytes < ram_free}
+                    "gpu_bytes": int(dense + gpu_kv + on + compute + GPU_OVERHEAD), "fits": cpu_bytes < ram_free}
     # dense: offload whole layers
-    per = (sum(shape["layer_bytes"]) / nl if nl else 0) + kv / max(nl, 1)
-    ngl = max(0, min(nl, int(budget // per))) if per else 0
-    gpu_bytes = int(ngl * per) + _compute_buf(shape, ctx) + GPU_OVERHEAD
-    cpu_bytes = weights - int(ngl * per - ngl * kv / max(nl, 1))
+    ngl = max(0, min(nl, int((vram - over) // per_layer))) if per_layer else 0
+    gpu_bytes = int(ngl * per_layer + over)
     return {**base, "mode": "partial" if ngl else "cpu", "ngl": ngl, "n_cpu_moe": 0,
-            "gpu_bytes": gpu_bytes if ngl else 0, "fits": cpu_bytes < ram_free}
+            "gpu_bytes": gpu_bytes if ngl else 0, "fits": weights - ngl * layer < ram_free}
 
 
-def auto_ctx(shape, hw, extra_bytes=0, kv_type="f16"):
+def auto_ctx(shape, hw, extra_bytes=0, s=None):
     """Largest standard context (<= training ctx, <= AUTO_CTX_MAX) that keeps the model fully on GPU,
     else the smallest reasonable one."""
+    s = {k: v for k, v in (s or {}).items() if k not in ("ngl", "n_cpu_moe")}
     top = min(shape["n_ctx_train"], AUTO_CTX_MAX)
     steps = [c for c in CTX_STEPS if c <= top] or [top]
     for c in steps:
-        if plan(shape, c, hw, extra_bytes, kv_type=kv_type)["mode"] == "gpu":
+        if plan(shape, c, hw, extra_bytes, s=s)["mode"] == "gpu":
             return c
     return min(8192, top)

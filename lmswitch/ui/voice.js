@@ -17,7 +17,10 @@ async function voiceOn() {
     ws.onerror = () => { toast("Voice connection failed"); voiceOff(); };
     await new Promise((res, rej) => { ws.onopen = res; setTimeout(() => rej(new Error("No answer from the model")), 600000); });
     // spoken answers with their words, so the conversation keeps a transcript
-    ws.send(JSON.stringify({ type: "session.update", session: { output_modalities: modelCaps().includes("speech") ? ["text", "audio"] : ["text"] } }));
+    // the model's system prompt, or by default: talk to the person, not about them
+    const sys = MODELS.find(x => x.id === model)?.settings?.system || "You are talking with the user by voice. Speak to them directly as \"you\", in short, natural sentences.";
+    ws.send(JSON.stringify({ type: "session.update", session: { instructions: sys,
+      output_modalities: modelCaps().includes("speech") ? ["text", "audio"] : ["text"] } }));
 
     const src = ac.createMediaStreamSource(mic), proc = ac.createScriptProcessor(2048, 1, 1);
     src.connect(proc); proc.connect(ac.destination);

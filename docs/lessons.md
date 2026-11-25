@@ -14,3 +14,11 @@
 - Embedding models need the whole input in one ubatch (`-b`/`-ub` ≥ longest input) or llama-server rejects it as too large. They also have no logits buffer, so the planner skips that term.
 - Per-request thinking: `chat_template_kwargs.enable_thinking` and `thinking_budget_tokens` work on llama-server without a restart; `--reasoning` would need one.
 - `/v1/realtime` has no server-side turn detection (`turn_detection: null`): the client decides when a turn ends (commit + response.create). Duplex models refuse commits.
+
+- VRAM estimates were checked against llama.cpp's own buffer report (`-lv 4` prints model/KV/RS/compute
+  buffer sizes). Traps: sliding-window layers keep only window + ubatch cells; the MTP head is the last
+  `nextn_predict_layers` blocks, gets its own draft KV and compute buffer, and makes the recurrent state
+  3 copies; `token_embd` stays in system memory when an `output.weight` exists.
+- Mixed K/V cache types (q8_0 K with q5_1 V) run, but CUDA flash attention has no kernel for the pair unless
+  built with GGML_CUDA_FA_ALL_QUANTS, so it falls back to f16 conversion (slow). Keep V = K by default.
+- Newer llama.cpp replaced `--no-mmap`/`--mlock` with `--load-mode none|mmap|mlock|mmap+mlock`.

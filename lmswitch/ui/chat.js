@@ -103,7 +103,13 @@ function paint(el, m) {
     m.meta && h("span", { cls: "meta" }, m.meta)));
   el.replaceChildren(...kids);
 }
-function renderChat() { $("#msgs").replaceChildren(...path().map(msgEl)); save(); scrollEnd(); }
+function renderChat() { $("#msgs").replaceChildren(...[sysLine(), ...path().map(msgEl)].filter(Boolean)); save(); scrollEnd(); }
+// what the model is told comes first in the conversation, edited in place like any message
+function sysLine() {
+  const m = MODELS.find(x => x.id === current());
+  if (!m || m.shape?.kind !== "chat") return null;
+  return h("div", { cls: "sysline" }, setRow(m, SYSTEM));
+}
 const scrollEnd = () => { const m = $("#msgs"); m.scrollTop = m.scrollHeight; };
 const copyText = t => { navigator.clipboard.writeText(t || ""); toast("Copied"); };
 

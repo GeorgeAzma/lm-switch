@@ -6,6 +6,11 @@ function showView() {
   const kind = MODELS.find(m => m.id === current())?.shape?.kind || "chat";
   const next = kind === "decide" ? "decide" : kind === "embed" || kind === "rerank" ? "embed" : "chat";
   const key = next + current();
+  const sl = $("#msgs .sysline");
+  if (next === "chat" && !sl?.querySelector("textarea, [contenteditable=true]")) {
+    const nl = sysLine();
+    if (sl) sl.replaceWith(nl || ""); else if (nl) $("#msgs").prepend(nl);
+  }
   if (key === showView.key) return;
   showView.key = key; view = next;
   $("#chatview").hidden = next !== "chat"; $("#decide").hidden = next !== "decide"; $("#embed").hidden = next !== "embed";

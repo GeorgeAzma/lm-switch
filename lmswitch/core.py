@@ -15,7 +15,8 @@ MAINLINE = {"url": "https://github.com/ggml-org/llama.cpp", "ref": "master"}
 
 # per-model settings. Load settings restart the server; request settings are filled into
 # requests that leave them out, so every client gets them without a restart.
-LOAD_KEYS = ("fork", "ctx", "args", "ngl", "kv", "fa", "batch", "threads", "mtp")
+LOAD_KEYS = ("fork", "ctx", "args", "ngl", "n_cpu_moe", "kv", "kv_v", "kv_gpu", "fa", "batch", "ubatch",
+             "threads", "mmap", "mlock", "mtp")
 REQUEST_KEYS = ("temperature", "top_p", "top_k", "min_p", "repeat_penalty", "presence_penalty",
                 "max_tokens", "seed", "system", "thinking", "thinking_budget")
 
@@ -188,9 +189,9 @@ class App:
     def evaluate(self, shape, settings, hw, extra=0):
         fork, why = self.pick_fork(shape, settings.get("fork"))
         moe_ok = not fork or fork.has_flag("--n-cpu-moe")
-        kv = settings.get("kv", "f16")
-        ctx = settings.get("ctx") or fit.auto_ctx(shape, hw, extra, kv)
-        p = fit.plan(shape, ctx, hw, extra, moe_offload=moe_ok, kv_type=kv, ngl=settings.get("ngl"))
+        auto = fit.auto_ctx(shape, hw, extra, settings)
+        p = fit.plan(shape, settings.get("ctx") or auto, hw, extra, moe_offload=moe_ok, s=settings)
+        p["auto_ctx"] = auto
         shape = {k: v for k, v in shape.items() if k not in ("layer_bytes", "expert_bytes", "types")}
         return {"shape": shape, "plan": p, "fork": fork.name if fork else None, "fork_reason": why}
 
@@ -397,11 +398,24 @@ class Runner:
             # a whole input is embedded in one batch, so the batch is the longest input
             n = str(min(plan["ctx"], 8192))
             a += ["--rerank" if kind == "rerank" else "--embedding", "-b", n, "-ub", n]
-        if s.get("kv") and fork.has_flag("-ctk"):
-            a += ["-ctk", s["kv"], "-ctv", s["kv"]]
-        for key, flag in (("fa", "-fa"), ("batch", "-b"), ("threads", "-t")):
+        k, v = s.get("kv"), s.get("kv_v") or s.get("kv")
+        if k and fork.has_flag("-ctk"):
+            a += ["-ctk", k]
+        if v and fork.has_flag("-ctv"):
+            a += ["-ctv", v]
+        s = dict(s)
+        if v and v not in ("f16", "bf16", "f32"):
+            s["fa"] = "on"                           # a quantized V cache needs flash attention
+        for key, flag in (("fa", "-fa"), ("batch", "-b"), ("ubatch", "-ub"), ("threads", "-t")):
             if key in s and fork.has_flag(flag):
                 a += [flag, str(s[key])]
+        if s.get("kv_gpu") is False and fork.has_flag("--no-kv-offload"):
+            a += ["--no-kv-offload"]
+        mmap, mlock = s.get("mmap") is not False, s.get("mlock") is True
+        if (not mmap or mlock) and fork.has_flag("--load-mode"):      # newer builds: one option
+            a += ["--load-mode", ("mmap+mlock" if mmap else "mlock") if mlock else "none"]
+        else:
+            a += (["--no-mmap"] if not mmap and fork.has_flag("--no-mmap") else []) +                  (["--mlock"] if mlock and fork.has_flag("--mlock") else [])
         if s.get("mtp", True) and shape.get("mtp") and plan["mode"] != "cpu" and fork.has_feature("draft-mtp"):
             # built-in multi-token-prediction head: ~1.5x faster decode on GPU, same output
             a += ["--spec-type", "draft-mtp", "--spec-draft-n-max", "3", "--spec-draft-p-min", "0.1"]

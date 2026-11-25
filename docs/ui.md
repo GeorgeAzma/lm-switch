@@ -21,11 +21,17 @@ One screen: the conversation fills the window, and a library rail lists models.
   Trash is emptied on the next start.
 - **Endpoint** sits at the bottom of the rail. Click it to copy the URL and see the setups for other tools.
 - **Settings** belong to the model: click the model you're already on and its settings open under its row,
-  grouped by intent ("Answers", "Speed and memory"). Each row is its value: drag it (Shift finer), turn the
-  wheel over it, double-click to type, right-click for the default. Choices change on click. Defaults show
-  in quiet ink and come from the GGUF (`general.sampling.*`). Ctrl+K finds settings by name or by the words
-  other apps use (temp, ngl, ctk, reasoning…). Load settings restart the server on the next request;
-  answer settings are filled into every request that leaves them out, so other clients get them too.
+  grouped by intent ("Answers", "Memory", "Speed"). Each row is its value on a track of its whole range, with a
+  mark at the default: drag it (Shift finer and unsnapped), turn the wheel over it, double-click to type,
+  right-click for the default. Values snap to sensible stops (powers of two for batches, a detent at the
+  default). Ranges are real: context up to the training length, max length up to the context (its end is ∞),
+  GPU layers up to the layer count (its end is "all"). Cache types show what that half of the cache costs;
+  V follows K unless set. Choices change on click; long lists also scrub. Defaults come from the GGUF
+  (`general.sampling.*`) and the planner. Ctrl+K finds settings by name or by the words other apps use
+  (temp, ngl, ctk, ubatch, mmap, mlock…). Load settings restart the server; answer settings are filled into
+  every request that leaves them out, so other clients get them too.
+- **System prompt** is also the first line of the conversation, edited in place; voice chats send it as
+  the realtime session's instructions (default: speak to the user directly).
 
 ## What the main area is
 
