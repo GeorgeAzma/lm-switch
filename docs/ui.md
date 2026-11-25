@@ -15,8 +15,9 @@ One screen: the conversation fills the window, and a library rail lists models.
   A repo opens in place as quants with the same fit bars, and the best one that fits is marked. Click a quant to download it;
   the row stays in the library and fills as it downloads. Paste a GitHub URL to add an engine.
 - **Engines** are a quiet value on each model row (which build runs it). Clicking it lists the engines:
-  pick one to pin it, or auto. Updating and building also happen there. If a model needs an engine you
-  don't have, the row says which one and builds it.
+  pick one to pin it, or auto. Updating and building also happen there, and a git URL typed at the
+  bottom adds one. If a model needs an engine its card names, the row says "get <engine>"; clicking
+  that, downloading the model or just loading it (UI or API) builds it.
 - **Delete** is undoable: files go to `data/trash` and come back with Ctrl+Z / the toast's Undo.
   Trash is emptied on the next start.
 - **Endpoint** sits at the bottom of the rail. Click it to copy the URL and see the setups for other tools.
