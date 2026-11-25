@@ -7,3 +7,6 @@
 - MTP heads (`<arch>.nextn_predict_layers`) are not used unless `--spec-type draft-mtp` is passed.
 - Patching files with a Python script inside a Bash heredoc turns `\n` in replacement strings into real newlines. Use the Edit tool for anything with escapes.
 - Killing the server doesn't kill a running engine build on Windows (`taskkill /T` can't end cmake). Stop `cmake`/`ninja` too, or two builds will fight over one build dir. Builds resume incrementally on the next start.
+- Shallow fork clones have no build number, so llama.cpp's build fetches the *latest* upstream web UI, which can fail the fork's asset check (hit with PrismML-Eng/llama.cpp). Engines build with `-DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF`; lm-switch is the UI.
+- Measured: Bonsai 2.5 27B PTQ1_0-mtp at 16k context, `--parallel 1`, MTP on, uses 7.7 GiB on an RTX 3080 (decode ~40–46 tok/s, ~90% draft acceptance). The planner's overhead constants are calibrated to this.
+- The browser pane can run the page as hidden, which pauses the 1.5 s poll. Don't mistake an empty rail there for a bug in rendering.

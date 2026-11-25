@@ -12,7 +12,7 @@ import subprocess
 from . import gguf
 
 MB = 1 << 20
-GPU_OVERHEAD = 500 * MB      # CUDA context, misc buffers
+GPU_OVERHEAD = 300 * MB      # CUDA context, misc buffers (calibrated: Bonsai 2.5 27B on an RTX 3080)
 AUTO_CTX_MAX = 32768         # automatic context never goes beyond this
 CTX_STEPS = [131072, 98304, 65536, 49152, 32768, 24576, 16384, 12288, 8192, 4096, 2048]
 
@@ -151,7 +151,7 @@ def describe(headers, total_size):
 
 # ---------------------------------------------------------------- planning
 
-_CTX_COMPUTE = 512 * 4 * 8   # compute-buffer bytes per context token
+_CTX_COMPUTE = 4096          # compute-buffer bytes per context token
 
 
 def _compute_buf(shape, ctx):

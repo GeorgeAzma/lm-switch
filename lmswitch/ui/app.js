@@ -43,17 +43,20 @@ addEventListener("keydown", e => {
 // ---------------------------------------------------------------- state
 let S = { hardware: null, runner: {}, forks: [], downloads: [] }, MODELS = [], sig = "", busy = 0;
 let sel = localStorage.sel || "";
+// the model you talk to: the one you picked, else the loaded one, else the first
+const current = () => MODELS.some(m => m.id === sel) ? sel : S.runner.current?.model || MODELS[0]?.id || "";
 const cap = () => S.hardware?.gpus.length ? S.hardware.vram_free : S.hardware?.ram.free || 1;
 
 async function refresh(force) {
   try { S = await api("/api/state"); } catch { $("#endpoint").textContent = "lm-switch is not running"; return; }
   const s = JSON.stringify([S.downloads.map(d => d.status), S.forks.map(f => [f.status, f.ready, f.step]),
     S.runner.current?.model, S.runner.loading, S.runner.error, Math.round(S.hardware.vram_free / 2 ** 28)]);
-  if (force || s !== sig) { sig = s; MODELS = await api("/api/models").catch(() => MODELS); }
+  if (force || s !== sig) { sig = s; MODELS = await api("/api/models").catch(() => (sig = "", MODELS)); }
   if (!busy) renderLib();
   $("#endpoint").textContent = S.api.replace("http://", "");
 }
 setInterval(() => document.hidden || refresh(), 1500);
+document.addEventListener("visibilitychange", () => document.hidden || refresh(true));
 
 // ---------------------------------------------------------------- fit bar
 // Drawn to scale: the tick is free VRAM, at 80% of the width. Solid = weights and buffers,
@@ -125,8 +128,13 @@ const words = s => s.toLowerCase().split(/[\s\-_.\/]+/).filter(Boolean);
 const matches = (name, filter) => { const n = words(name).join(" "); return words(filter).every(w => n.includes(w)); };
 const q = () => $("#q").value.trim();
 
+let libKey = "";
 function renderLib() {
   const lib = $("#lib"), filter = q();
+  // rebuild only when something shown changed, so hover and clicks aren't disturbed
+  const key = JSON.stringify([MODELS, S.downloads, S.runner, S.forks, sel, filter, Math.round(cap() / 2 ** 26)]);
+  if (key === libKey) return;
+  libKey = key;
   const rows = [];
   for (const d of S.downloads.filter(d => d.status === "downloading" || d.status === "error")) {
     const name = d.paths[0].split("/").pop().replace(/(-0+1-of-\d+)?\.gguf$/i, "");
@@ -141,7 +149,7 @@ function renderLib() {
   for (const m of MODELS) if (!filter || matches(m.id, filter)) rows.push(modelRow(m));
   lib.replaceChildren(...rows);
   if (!MODELS.length && !S.downloads.length && !filter && document.activeElement === document.body) $("#q").focus();
-  $("#send").disabled = !sel && !streaming;
+  $("#send").disabled = !current() && !streaming;
 }
 
 function modelRow(m) {
@@ -153,9 +161,10 @@ function modelRow(m) {
   const eng = m.fork ? h("span", { cls: "eng", onclick: e => enginePop(e, m) }, m.fork)
     : building ? h("span", { cls: "eng", onclick: e => enginePop(e, m) }, `building ${building.name}` + (building.progress != null ? ` ${Math.round(building.progress * 100)}%` : ""))
     : h("span", { cls: "eng bad", title: m.fork_reason, onclick: e => enginePop(e, m) }, "no engine");
-  const row = h("div", { cls: "row" + (sel === m.id ? " on" : "") },
+  const row = h("div", { cls: "row" + (current() === m.id ? " on" : ""), style: "cursor:pointer",
+    onclick: e => e.target.closest(".bar, .ctx, .eng, .x, .err, pre") || choose(m) },
     h("div", { cls: "top" },
-      h("span", { cls: "name", title: m.shape ? `${m.shape.arch} · ${size(m.shape.total_bytes)}` : null, onclick: () => choose(m) }, m.id),
+      h("span", { cls: "name", title: m.shape ? `${m.shape.arch} · ${size(m.shape.total_bytes)}` : null, }, m.id),
       eng),
     m.error ? h("div", { cls: "err" }, m.error) : p && fitBar({
       fixed: p.fixed, per: p.per_token, ctx: p.ctx, auto: !s.ctx, max: m.shape.n_ctx_train, loading,
@@ -231,7 +240,7 @@ $("#endpoint").onclick = e => {
   const url = S.api, base = url.replace(/\/v1$/, "");
   const copy = t => () => { navigator.clipboard.writeText(t); toast("Copied"); };
   navigator.clipboard.writeText(url); toast("Copied");
-  const cc = `$env:ANTHROPIC_BASE_URL="${base}"; $env:ANTHROPIC_AUTH_TOKEN="local"; $env:ANTHROPIC_MODEL="${sel || "model"}"; claude`;
+  const cc = `$env:ANTHROPIC_BASE_URL="${base}"; $env:ANTHROPIC_AUTH_TOKEN="local"; $env:ANTHROPIC_MODEL="${current() || "model"}"; claude`;
   openPop(e.currentTarget,
     h("div", { cls: "k" }, "Open WebUI · VS Code · any OpenAI client"), h("pre", { onclick: copy(url) }, url),
     h("div", { cls: "k" }, "Claude Code"), h("pre", { onclick: copy(cc) }, cc));
@@ -379,7 +388,8 @@ $("#composer").onsubmit = async e => {
   e.preventDefault();
   if (streaming) return streaming.abort();
   const text = input.value.trim();
-  if (!text || !sel) return;
+  const model = current();
+  if (!text || !model) return;
   input.value = ""; input.oninput();
   chat.push({ role: "user", content: text });
   const m = { role: "assistant", content: "", pending: true };
@@ -390,7 +400,7 @@ $("#composer").onsubmit = async e => {
   let t0 = performance.now(), tFirst = 0, n = 0;
   try {
     const r = await fetch("/v1/chat/completions", { method: "POST", signal: streaming.signal, headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: sel, stream: true, messages: chat.slice(0, -1).map(({ role, content }) => ({ role, content })) }) });
+      body: JSON.stringify({ model, stream: true, messages: chat.slice(0, -1).map(({ role, content }) => ({ role, content })) }) });
     if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error?.message || j.error || r.statusText); }
     const rd = r.body.getReader(), dec = new TextDecoder();
     let buf = "", frame = 0;

@@ -22,7 +22,9 @@ NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def default_cmake_args():
-    args = ["-DCMAKE_BUILD_TYPE=Release", "-DLLAMA_CURL=OFF", "-DBUILD_SHARED_LIBS=OFF"]
+    # no embedded web page: lm-switch is the UI, and shallow fork clones fetch a mismatched one
+    args = ["-DCMAKE_BUILD_TYPE=Release", "-DLLAMA_CURL=OFF", "-DBUILD_SHARED_LIBS=OFF",
+            "-DLLAMA_USE_PREBUILT_UI=OFF", "-DLLAMA_BUILD_UI=OFF"]
     if shutil.which("nvcc") or os.environ.get("CUDA_PATH"):
         args += ["-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=native"]
     return args
