@@ -14,6 +14,21 @@ from . import core, hf
 
 UI = os.path.join(os.path.dirname(__file__), "ui")
 HOP = {"connection", "keep-alive", "transfer-encoding", "content-length", "host"}
+MEDIA = {"image_url", "input_image", "image", "input_audio", "audio", "video", "video_url", "input_video"}
+
+
+def has_media(x, depth=0):
+    """Does the request carry an image, sound or video anywhere (old turns too: they still need the projector)?"""
+    if depth > 8:
+        return False
+    if isinstance(x, dict):
+        if x.get("type") in MEDIA or x.get("files"):
+            return True
+        return any(has_media(v, depth + 1) for k, v in x.items() if k in ("messages", "content", "input", "files")
+                   or isinstance(v, (list, dict)) and depth)
+    if isinstance(x, list):
+        return any(has_media(v, depth + 1) for v in x)
+    return False
 
 
 def make_handler(app: core.App):
@@ -114,6 +129,17 @@ def make_handler(app: core.App):
             if a == "restore":
                 app.restore(self.jbody()["token"])
                 return self.send({"ok": True})
+            if a == "reveal":                      # show the model's file in Explorer
+                m = app.scan().get(q.get("id", ""))
+                if not m:
+                    return self.send({"error": "no such model"}, 404)
+                import subprocess
+                f = os.path.normpath(m["files"][0])
+                if os.name == "nt":
+                    subprocess.Popen(["explorer", "/select,", f])
+                else:
+                    subprocess.Popen(["xdg-open" if os.uname().sysname != "Darwin" else "open", m["dir"]])
+                return self.send({"ok": True})
             if a == "server-log":
                 return self.send({"log": app.runner.log_tail()})
             if a == "forks" and method == "POST" and len(parts) == 1:
@@ -140,9 +166,9 @@ def make_handler(app: core.App):
                     hf_cache[q["repo"]] = hf.files(q["repo"])
                     return self.send(hf_cache[q["repo"]])
                 if parts[1] in ("inspect", "download"):
-                    repo, name = q["repo"], q["name"]
+                    repo, name = q["repo"], q.get("name")
                     groups = hf_cache.get(repo) or hf_cache.setdefault(repo, hf.files(repo))
-                    g = next(g for g in groups if g["name"] == name)
+                    g = next(g for g in groups if g["name"] == name or not name and not g["projector"])
                     if parts[1] == "inspect":
                         return self.send(app.inspect_remote(repo, g))
                     jid = app.downloads.start(repo, g["files"], g["sizes"])
@@ -174,7 +200,7 @@ def make_handler(app: core.App):
                     name = data.get("model", "")
                 except (ValueError, AttributeError):
                     data = None
-            port = app.runner.acquire(name)
+            port = app.runner.acquire(name, media=has_media(data))
             if isinstance(data, dict) and method == "POST":
                 data = app.request_defaults(app.runner.current["model"], path, data)
                 body = json.dumps(data).encode()
@@ -199,7 +225,7 @@ def make_handler(app: core.App):
         def websocket(self, path, query):
             """/v1/realtime: after the handshake, bytes go both ways untouched."""
             name = dict(urllib.parse.parse_qsl(query)).get("model", "")
-            port = app.runner.acquire(name)
+            port = app.runner.acquire(name, media=True)            # a voice call hears
             up = None
             try:
                 up = socket.create_connection(("127.0.0.1", port))

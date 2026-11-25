@@ -16,7 +16,7 @@ MAINLINE = {"url": "https://github.com/ggml-org/llama.cpp", "ref": "master"}
 # per-model settings. Load settings restart the server; request settings are filled into
 # requests that leave them out, so every client gets them without a restart.
 LOAD_KEYS = ("fork", "ctx", "args", "ngl", "n_cpu_moe", "kv", "kv_v", "kv_gpu", "fa", "batch", "ubatch",
-             "threads", "mmap", "mlock", "mtp")
+             "threads", "mmap", "mlock", "mtp", "vision")
 REQUEST_KEYS = ("temperature", "top_p", "top_k", "min_p", "repeat_penalty", "presence_penalty",
                 "max_tokens", "seed", "system", "thinking", "thinking_budget")
 
@@ -140,7 +140,7 @@ class App:
                 ggufs = sorted(n for n in names if n.lower().endswith(".gguf"))
                 proj = [n for n in ggufs if gguf.is_projector(n)]
                 for n in ggufs:
-                    if gguf.is_projector(n):
+                    if gguf.is_projector(n) or gguf.is_adapter(n):
                         continue
                     base, idx, count = gguf.shard_info(n)
                     if idx != 1:
@@ -161,14 +161,16 @@ class App:
         except Exception as e:  # noqa: BLE001
             return {**m, "error": f"unreadable GGUF: {e}", "settings": s}
         shape = fit.describe(heads, sum(sz for _, sz in heads))
-        info = self.evaluate(shape, s, hw, os.path.getsize(m["projector"]) if m["projector"] else 0)
+        info = self.evaluate(shape, s, hw, os.path.getsize(m["projector"]) if m["projector"] and s.get("vision", True) is not False else 0)
         info["caps"] = self.caps(m, shape, self.forks.get(info["fork"]))
-        return {**m, **self.with_suggestion(info, self.repo_of(m)), "settings": s}
+        return {**m, **self.with_suggestion(info, self.repo_of(m)), "settings": s, "repo": self.repo_of(m),
+                "projector_bytes": os.path.getsize(m["projector"]) if m["projector"] else 0}
 
     def caps(self, m, shape, fork):
         """What the model takes and gives besides text. The running server's own report wins."""
-        if m["id"] in self.runner.live_caps:
-            return self.runner.live_caps[m["id"]]
+        live = self.runner.live_caps.get(m["id"])
+        if live and live[0] == m["projector"]:    # what it reported, unless a projector came or went since
+            return live[1]
         c = []
         if m["projector"]:
             try:
@@ -254,13 +256,13 @@ class App:
             self.cfg["models"].pop(mid)
         self.save()
         cur = self.runner.current
-        if cur and cur["model"] == mid and cur["sig"] != load_sig(self.cfg["models"].get(mid, {})):
+        if cur and cur["model"] == mid and cur["sig"] != self.runner.sig(mid):
             # a few quick changes restart the model once, after they settle
             if getattr(self, "_reload", None):
                 self._reload.cancel()
             def again():
                 c = self.runner.current
-                if c and c["model"] == mid and c["sig"] != load_sig(self.cfg["models"].get(mid, {})):
+                if c and c["model"] == mid and c["sig"] != self.runner.sig(mid):
                     _quiet(self.runner.load, mid)
             self._reload = threading.Timer(1.2, again)
             self._reload.daemon = True
@@ -331,6 +333,9 @@ def _normal_priority(proc):
         pass
 
 
+VISION_IDLE = 300
+
+
 class Runner:
     """Exactly one llama-server at a time. Requests for another model wait for in-flight ones,
     then the server is swapped."""
@@ -342,6 +347,7 @@ class Runner:
         self.loading = None
         self.error = None
         self.live_caps = {}      # model id -> modalities the server reported when it loaded
+        self.media_at = {}       # model id -> when a request last brought an image or sound
         self.want = None         # the model last asked for: a load of any other one gives way to it
         self.log_path = os.path.join(app.home, "server.log")
 
@@ -367,7 +373,25 @@ class Runner:
             return next(iter(models))
         raise LookupError("no models downloaded yet")
 
-    def acquire(self, name, pick=False):
+    def vision(self, mid, media=False):
+        """Whether the server should hold the model's projector. 'auto' loads it when a request
+        brings an image or sound and lets it go once none has come for VISION_IDLE seconds."""
+        m = self.app.scan().get(mid)
+        v = self.app.cfg["models"].get(mid, {}).get("vision", True)
+        if not m or not m["projector"] or v is False:
+            return False
+        if v != "auto":
+            return True
+        now = time.time()
+        if media:
+            self.media_at[mid] = now
+        return now - self.media_at.get(mid, 0) < VISION_IDLE
+
+    def sig(self, mid, media=False):
+        """What the running server was started with; a change means a restart."""
+        return load_sig(self.app.cfg["models"].get(mid, {})) + ("|vision" if self.vision(mid, media) else "")
+
+    def acquire(self, name, pick=False, media=False):
         """Ensure `name` is loaded; returns its port. Must be paired with release(port).
         A pick (you chose a model) cuts off whatever the old server is doing, an open voice call included;
         an API request waits for it to finish."""
@@ -376,8 +400,8 @@ class Runner:
         with self.cond:
             while True:
                 c = self.current
-                if c and c["proc"].poll() is None and c["model"] == mid and \
-                        c["sig"] == load_sig(self.app.cfg["models"].get(mid, {})):
+                want = self.sig(mid, media)
+                if c and c["proc"].poll() is None and c["model"] == mid and c["sig"] == want:
                     break
                 if pick and self.want != mid:     # you picked yet another model while this one waited
                     raise Cancelled(mid)
@@ -478,7 +502,8 @@ class Runner:
                     "-c", str(plan["ctx"]), "-ngl", str(plan["ngl"]), "--alias", mid]
             if plan["n_cpu_moe"]:
                 args += ["--n-cpu-moe", str(plan["n_cpu_moe"])]
-            if m["projector"] and fork.has_flag("--mmproj"):
+            vision = self.vision(mid)
+            if vision and fork.has_flag("--mmproj"):
                 args += ["--mmproj", m["projector"]]
             args += self.default_args(fork, info["shape"], plan, s)
             args += fork.cfg.get("server_args", []) + s.get("args", [])
@@ -512,6 +537,8 @@ class Runner:
             used = int(plan.get("gpu_bytes") or 0)       # the plan matches llama.cpp's own report within ~15 MB
             self.live_caps.pop(mid, None)
             try:                                     # the server knows its modalities best
+                if not vision and m["projector"]:
+                    raise OSError("vision loads on demand")
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=5) as r:
                     d = json.load(r)
                 arch = next((x.get("architecture") for x in d.get("data", []) + d.get("models", [])
@@ -521,11 +548,12 @@ class Runner:
                     c = [x for x in ("image", "video", "audio") if x in ins] + (["speech"] if "audio" in outs else [])
                     if "audio" in ins and fork.has_feature("/v1/realtime"):
                         c.append("voice")
-                    self.live_caps[mid] = c
+                    self.live_caps[mid] = (m["projector"], c)
             except (OSError, ValueError):
                 pass
             self.current = {"model": mid, "fork": fork.name, "proc": proc, "port": port, "inflight": 0,
-                            "args": args, "plan": plan, "vram_used": used, "sig": load_sig(s)}
+                            "args": args, "plan": plan, "vram_used": used,
+                            "sig": load_sig(s) + ("|vision" if vision else "")}
         except Cancelled:
             raise
         except Exception as e:

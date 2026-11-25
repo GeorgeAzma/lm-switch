@@ -52,7 +52,7 @@ const enc = encodeURIComponent;
 const undos = [];
 function toast(msg, undo) {
   const t = $("#toast");
-  t.replaceChildren(h("span", {}, msg), undo && h("button", { onclick: () => { runUndo(undo); t.classList.remove("on"); } }, "Undo"));
+  t.replaceChildren(...[h("span", {}, msg), undo && h("button", { onclick: () => { runUndo(undo); t.classList.remove("on"); } }, "Undo")].filter(Boolean));
   t.classList.add("on"); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove("on"), undo ? 6000 : 2500);
 }
 const fail = e => toast(e.message || String(e));
@@ -157,18 +157,20 @@ let libKey = "";
 function renderLib() {
   const lib = $("#lib"), filter = q();
   // rebuild only when something shown changed, so hover and clicks aren't disturbed
-  const key = JSON.stringify([MODELS, S.downloads, S.runner, S.forks, sel, openSet, filter, Math.round(cap() / 2 ** 26)]);
-  if (key === libKey) return;
+  const key = JSON.stringify([MODELS, S.downloads.map(d => [d.id, d.status, d.error]), S.runner, S.forks, sel, openSet, filter, Math.round(cap() / 2 ** 26)]);
+  if (key === libKey) {        // only bytes arrived: the pills fill in place
+    for (const d of S.downloads) { const el = lib.querySelector(`.dl[data-id="${CSS.escape(d.id)}"]`); if (!el) continue;
+      const n = dlPill(d, el.firstChild.textContent), lit = el.querySelector(".lit");
+      el.querySelectorAll(".val").forEach(v => v.textContent = n.children[1].textContent); lit.style.clipPath = n.querySelector(".lit").style.clipPath; }
+    return;
+  }
   libKey = key;
   const rows = [];
   for (const d of S.downloads.filter(d => d.status === "downloading" || d.status === "error")) {
-    const name = d.paths[0].split("/").pop().replace(/(-0+1-of-\d+)?\.gguf$/i, "");
+    let name = d.paths[0].split("/").pop().replace(/(-0+1-of-\d+)?\.gguf$/i, "");
+    if (/mmproj/i.test(name)) name = name.replace(/[-_.]?mmproj.*$/i, "") + " vision";
     if (filter && !matches(name, filter)) continue;
-    rows.push(h("div", { cls: "row" },
-      h("div", { cls: "top" }, h("span", { cls: "name" }, name),
-        h("span", { cls: "val" }, d.error ? "failed" : `${(d.done / GB).toFixed(1)} / ${size(d.total)}`)),
-      d.error && h("div", { cls: "err" }, d.error),
-      h("div", { cls: "fit" }, h("div", { cls: "bar" }, h("i", { cls: "p", style: `width:${100 * d.done / (d.total || 1)}%` }))),
+    rows.push(h("div", { cls: "row" }, dlPill(d, name), d.error && h("div", { cls: "err" }, d.error),
       h("button", { cls: "x", title: "Cancel", onclick: () => api(`/api/downloads?id=${enc(d.id)}`, undefined, "DELETE").then(() => refresh()).catch(fail) }, "×")));
   }
   for (const m of MODELS) if (!filter || matches(m.id, filter)) rows.push(modelRow(m));
@@ -179,6 +181,16 @@ function renderLib() {
   showView(); renderTools();
   if (!MODELS.length && !S.downloads.length && !filter && document.activeElement === document.body) $("#q").focus();
   $("#send").disabled = !current() && !streaming;
+}
+
+// a download is a pill that fills with light as it arrives, like a slider filling to its value
+function dlPill(d, name) {
+  const t = d.total ? d.done / d.total : 0, left = d.speed > 0 ? (d.total - d.done) / d.speed : 0;
+  const eta = !left ? "" : left < 60 ? " · <1 min" : left < 3600 ? ` · ${Math.round(left / 60)} min` : ` · ${(left / 3600).toFixed(1)} h`;
+  const row = h("div", { cls: "set dl", "data-id": d.id }, h("span", { cls: "lbl" }, name),
+    h("span", { cls: "val" }, d.error ? "failed" : `${(d.done / GB).toFixed(1)} / ${size(d.total)}${eta}`));
+  row.append(h("i", { cls: "lit", style: `clip-path:inset(0 ${(100 - t * 100).toFixed(2)}% 0 0 round 10px)` }, ...[...row.children].map(c => c.cloneNode(true))));
+  return row;
 }
 
 function modelRow(m) {
@@ -204,6 +216,7 @@ function modelRow(m) {
       el.after(h("pre", {}, (await api("/api/server-log")).log)); busy++; setTimeout(() => busy--, 15000);
     } }, failed.split("\n")[0]),
     h("button", { cls: "x", title: "Delete", onclick: () => del(m) }, "×"),
+    h("button", { cls: "x f", title: "Show in folder", onclick: () => api(`/api/reveal?id=${enc(m.id)}`, {}).catch(fail) }, icon("folder")),
     openSet === m.id && current() === m.id && !m.error && h("div", { cls: "sets" }, setRows(m)));
   if (loaded) row.querySelector(".name").prepend(h("span", { cls: "dot", style: "display:inline-block;margin-right:8px;vertical-align:middle", title: "Loaded" }));
   return row;
@@ -317,12 +330,19 @@ function repoRow(r) {
 async function toggleRepo(repo, body) {
   if (body.childElementCount) return body.replaceChildren();
   body.replaceChildren(h("div", { cls: "fit" }, h("div", { cls: "bar busy" })));
+  // the file list and one model header load side by side; the list shows first, the fit fills in after
+  const inspect = api(`/api/hf/inspect?repo=${enc(repo)}`).catch(() => false);
   const groups = await api(`/api/hf/files?repo=${enc(repo)}`).catch(e => (fail(e), null));
   if (!groups) return body.replaceChildren();
   const models = groups.filter(g => !g.projector), proj = groups.filter(g => g.projector);
   if (!models.length) return body.replaceChildren(h("div", { cls: "val" }, "No GGUF models"));
-  // one header tells us the architecture; quants differ only in size
-  const info = await api(`/api/hf/inspect?repo=${enc(repo)}&name=${enc(models[0].name)}`).catch(() => null);
+  repoGroups[repo] = groups;
+  showRepo(repo, body, models, proj, null);
+  const info = await inspect;
+  if (body.isConnected && body.childElementCount) showRepo(repo, body, models, proj, info);
+}
+const repoGroups = {};
+function showRepo(repo, body, models, proj, info) {
   const prefix = commonPrefix(models.map(g => g.name));
   const pl = info?.plan, base = pl ? pl.fixed - models[0].size : 0, train = info?.shape.n_ctx_train || 4096;
   const autoCtx = fixed => { for (const c of [32768, 24576, 16384, 12288, 8192, 4096]) if (c <= train && fixed + pl.per_token * c <= cap()) return c; return Math.min(4096, train); };
@@ -336,28 +356,33 @@ async function toggleRepo(repo, body) {
         g === best && h("span", { cls: "dot", title: "Best fit" }),
         h("span", { cls: "name", title: g.name, onclick: () => have ? choose(MODELS.find(m => m.id === g.name)) : download(repo, g, info) },
           g.name.slice(prefix.length) || g.name),
-        h("span", { cls: "val" }, have ? "on disk" : size(g.size))),
+        h("span", { cls: "val" }, have ? "on disk" : size(g.size) + (proj.length ? " · vision" : ""))),
       !g.projector && pl && fitBar({ fixed, per: pl.per_token, ctx: autoCtx(fixed) }));
   };
-  const engine = !info ? h("div", { cls: "val", style: "padding:0 8px" }, "Couldn't read the model header")
+  const engine = info === null ? h("div", { cls: "fit" }, h("div", { cls: "bar busy" }))
+    : !info ? h("div", { cls: "val", style: "padding:0 8px" }, "Couldn't read the model header")
     : info.fork ? null
     : info.pending_fork ? h("div", { cls: "val", style: "padding:0 8px" }, info.pending_fork.status === "working"
         ? `Runs on ${info.pending_fork.name}, building` + (info.pending_fork.progress != null ? ` ${Math.round(info.pending_fork.progress * 100)}%` : "")
         : `Runs on ${info.pending_fork.name} once it's built`)
     : info.suggest_fork ? h("div", { cls: "val", style: "padding:0 8px" }, `Runs on ${info.suggest_fork.url.replace(/^https:\/\/github\.com\//, "")}, built on download`)
     : h("div", { cls: "val", style: "padding:0 8px;color:var(--warm)" }, info.fork_reason);
-  body.replaceChildren(engine, ...models.map(quant), ...proj.map(g => h("div", { cls: "row", style: "padding-left:16px" },
-    h("div", { cls: "top" }, h("span", { cls: "name", onclick: () => download(repo, g) }, "Vision · " + (g.name.slice(commonPrefix([prefix, g.name]).length) || g.name)),
-      h("span", { cls: "val" }, size(g.size))))));
+  // vision comes with the model: its projector downloads alongside (see download)
+  body.replaceChildren(...[engine, ...models.map(quant)].filter(Boolean));
 }
 const commonPrefix = names => {
   if (names.length < 2) return names[0]?.replace(/[^-_.]*$/, "") || "";
   let p = names[0]; for (const n of names) while (!n.startsWith(p)) p = p.slice(0, -1);
   return p.replace(/[^-_.]*$/, "");
 };
+// the projector to fetch with a model: Q8_0 sees as well as F16 at half the size
+const pickProj = groups => { const p = (groups || []).filter(g => g.projector); return p.find(g => /q8/i.test(g.name)) || p.sort((a, b) => a.size - b.size)[0]; };
 async function download(repo, g, info) {
-  await api(`/api/hf/download?repo=${enc(repo)}&name=${enc(g.name)}`, {}).catch(fail);
-  toast(info?.suggest_fork ? `Downloading ${g.name} and building ${info.suggest_fork.name}` : `Downloading ${g.name}`);
+  const pr = !g.projector && pickProj(repoGroups[repo]);
+  const ok = await api(`/api/hf/download?repo=${enc(repo)}&name=${enc(g.name)}`, {}).then(() => true, e => (fail(e), false));
+  if (!ok) return;
+  if (pr) api(`/api/hf/download?repo=${enc(repo)}&name=${enc(pr.name)}`, {}).catch(fail);
+  toast(`Downloading ${g.projector ? "vision" : g.name}` + (pr ? " with vision" : "") + (info?.suggest_fork ? ` and building ${info.suggest_fork.name}` : ""));
   if (!g.projector && !sel) sel = localStorage.sel = g.name;
   refresh(true);
 }

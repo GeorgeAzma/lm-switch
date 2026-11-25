@@ -53,7 +53,7 @@ def files(repo):
     groups = {}
     for f in tree:
         path = f.get("path", "")
-        if f.get("type") != "file" or not path.lower().endswith(".gguf"):
+        if f.get("type") != "file" or not path.lower().endswith(".gguf") or gguf.is_adapter(path):
             continue
         d, name = os.path.split(path)
         base, idx, count = gguf.shard_info(name)

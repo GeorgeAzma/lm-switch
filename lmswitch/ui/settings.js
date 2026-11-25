@@ -41,18 +41,29 @@ const SET = [
   { k: "mlock", tip: "Keeps the system from swapping the model out", g: "Speed and memory", label: "Keep in RAM", words: "mlock keep model in memory swap", choices: [null, true], fmt: v => onoff(v === true) },
 
   { k: "fa", tip: "Faster and lighter on memory where the GPU supports it", g: "Speed and memory", label: "Flash attention", words: "fa flash-attn", choices: [null, "on", "off"], fmt: (v, m) => !v && (m.settings?.kv_v || kOf(m)).startsWith("q") ? "on" : v || "auto" },
-  { k: "batch", tip: "Prompt tokens read per step", g: "Speed and memory", label: "Batch", words: "evaluation batch size n_batch -b prompt processing", log: true, min: 64, max: 8192, step: 1, snap: p2, def: m => embedB(m) || 2048, fmt: int },
-  { k: "ubatch", tip: "Bigger reads prompts faster and uses more VRAM", g: "Speed and memory", label: "Physical batch", words: "micro batch ubatch n_ubatch -ub", log: true, min: 32, max: m => m.settings?.batch || embedB(m) || 2048, step: 1, snap: p2, def: m => embedB(m) || 512, fmt: int },
+  { k: "batch", tip: "Rarely worth changing; keep it at or above the physical batch", g: "Speed and memory", label: "Batch", words: "evaluation batch size n_batch -b prompt processing", log: true, min: 64, max: 8192, step: 1, snap: p2, def: m => embedB(m) || 2048, fmt: int },
+  { k: "ubatch", tip: "512 suits most; lower saves VRAM, higher reads long prompts faster", cost: (v, m) => ubCost(m) * (v ?? (embedB(m) || 512)) / 512, g: "Speed and memory", label: "Physical batch", words: "micro batch ubatch n_ubatch -ub", log: true, min: 32, max: m => m.settings?.batch || embedB(m) || 2048, step: 1, snap: p2, def: m => embedB(m) || 512, fmt: int },
+  { k: "vision", tip: "When needed loads it with the first picture and frees it after five quiet minutes", core: true, g: "Speed and memory", label: "Vision", words: "mmproj projector image picture multimodal see eyes",
+    choices: [null, "auto", false], fmt: v => v == null ? "on" : v === "auto" ? "when needed" : "off", cost: (v, m) => v == null ? m.projector_bytes : 0, only: m => m.projector },
+  { k: "get_vision", core: true, g: "Speed and memory", label: "Vision", words: "mmproj projector image picture multimodal see eyes download", get: true, fmt: () => "",
+    only: m => !m.projector && m.repo && pickProj(repoGroups[m.repo]) },
   { k: "threads", tip: "Threads for the parts that run on the CPU", g: "Speed and memory", label: "CPU threads", words: "threads cores -t", min: 1, max: cores, step: 1, def: () => Math.max(1, cores() / 2), fmt: int },
   { k: "mtp", tip: "Guesses ahead with the model's own draft head, for faster answers", g: "Speed and memory", label: "Draft with MTP", words: "speculative decoding multi-token prediction draft", choices: [null, false], fmt: v => onoff(v !== false), only: m => m.shape?.mtp },
   { k: "args", tip: "Extra llama-server arguments", g: "Speed and memory", label: "Flags", words: "arguments command line cli extra llama-server", text: true, fmt: v => (v || []).join(" ") || "none" },
 ];
+// the compute buffer grows with the physical batch: logits for every token in it, plus activations
+const ubCost = m => ((["embed", "rerank"].includes(m.shape?.kind) ? 0 : m.shape?.n_vocab || 0) * 147 + (m.shape?.n_embd || 4096) * 20600)
+  * (m.shape?.mtp && m.settings?.mtp !== false ? 1.8 : 1);
 const embedB = m => ["embed", "rerank"].includes(m.shape?.kind) ? Math.min(m.plan?.ctx || 8192, 8192) : 0;
 const settingsFor = m => SET.filter(d => (d.g !== "Answers" || m.shape?.kind === "chat") && (!d.only || d.only(m)));
 const val = (d, m) => typeof d === "function" ? d(m) : d;
 
 const moreOpen = JSON.parse(localStorage.setMore || "{}");
 function setRows(m, filter) {
+  if (m.repo && !m.projector && !(m.repo in repoGroups)) {     // does its repo offer vision?
+    repoGroups[m.repo] = null;
+    api(`/api/hf/files?repo=${enc(m.repo)}`).then(g => { repoGroups[m.repo] = g; libKey = ""; renderLib(); }, () => {});
+  }
   const list = settingsFor(m).filter(d => !filter || matches(`${d.label} ${d.words || ""} ${d.k}`, filter));
   if (filter) return list.map(d => setRow(m, d));
   const out = [];
@@ -84,6 +95,14 @@ function setRow(m, d) {
     setModel(m, { [d.k]: nv }, `${d.label} ${d.fmt(nv ?? def, m)}`);
   };
   row.addEventListener("contextmenu", e => { e.preventDefault(); if (has) save(null); });
+  if (d.get) {           // vision the model's repo offers: one click fetches it, the pill fills as it comes
+    const pr = pickProj(repoGroups[m.repo]), dl = S.downloads.find(x => x.repo === m.repo && x.paths[0] === pr.files[0] && x.status === "downloading");
+    if (dl) return dlPill(dl, d.label);
+    value.remove(); cost.remove?.();
+    row.classList.add("seg");
+    row.append(h("span", { cls: "opts" }, h("b", { onclick: () => download(m.repo, pr) }, `get ${size(pr.size)}`)));
+    return row;
+  }
 
   if (d.choices || d.seed) {
     // the options are chips: what you can pick is visible, one click picks it

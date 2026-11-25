@@ -39,6 +39,10 @@ code, pre, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospa
 .row .x { position: absolute; right: 4px; top: 4px; width: 20px; height: 20px; border-radius: 6px; color: var(--ink-2); opacity: 0; font-size: 16px; line-height: 20px; }
 .row:hover .x { opacity: 1; }
 .row .x:hover { color: var(--ink); background: var(--line); }
+.row .x.f { right: 26px; display: grid; place-items: center; }
+.row .x.f .icon { width: 14px; height: 14px; }
+.row > .set.dl { margin: 0 24px 0 0; }
+.set.dl .lit { transition: clip-path .9s linear; }
 .row:hover .top .eng { margin-right: 20px; }
 .row .err { font-size: 12px; color: var(--bad); margin-top: 4px; cursor: pointer; white-space: pre-wrap; }
 .row pre { font-size: 11px; max-height: 240px; overflow: auto; background: var(--bg); padding: 8px; border-radius: 6px; white-space: pre-wrap; word-break: break-all; }

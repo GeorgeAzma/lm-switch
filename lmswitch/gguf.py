@@ -113,5 +113,10 @@ def shard_info(filename):
     return re.sub(r"\.gguf$", "", filename, flags=re.I), 1, 1
 
 
+def is_adapter(filename):
+    """LoRA and control-vector files patch a model; they aren't one."""
+    return bool(re.search(r"(?:^|[-_.])(?:lora|adapter|control[-_]?vector)(?:[-_.]|$)", filename, re.I))
+
+
 def is_projector(filename):
     return "mmproj" in filename.lower()
