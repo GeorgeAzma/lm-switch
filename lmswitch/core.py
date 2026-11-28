@@ -39,6 +39,13 @@ class App:
         self.runner = Runner(self)
         self._headers = {}       # path -> (mtime, header)
         self._remote = {}        # (repo, file) -> header
+        self._probe_path = os.path.join(self.home, "probes.json")
+        try:
+            with open(self._probe_path) as f:
+                self._probes = json.load(f)        # llama.cpp's own memory projections, per model and engine
+        except (OSError, ValueError):
+            self._probes = {}
+        self._probing, self._probe_lock = set(), threading.Lock()
         self.trash = {}          # token -> (moved paths, restore fn)
         shutil.rmtree(os.path.join(self.home, "trash"), ignore_errors=True)
         self._hw = (0, None)
@@ -124,6 +131,67 @@ class App:
             return None, "no llama.cpp engine is built yet"
         return None, f"no engine supports '{shape['arch']}' yet: update llama.cpp or add a fork that does"
 
+    # ------------------------------------------------------------ measured memory
+    PROBE_CTX = (4096, 16384)
+
+    def probe(self, path, fork, wait=False):
+        """What llama.cpp itself projects for this model's cache and compute buffer, at two contexts
+        (f16 cache, 512 batch). New architectures break any formula; this is read, not guessed.
+        Returns {kv_a, kv_b, cmp_a, cmp_b} (bytes = a + b * ctx) or None while unknown."""
+        if not fork or not fork.ready or not fork.has_flag("--fit") or not self.hardware()["gpus"]:
+            return None
+        key = f"{path}|{os.path.getsize(path)}|{fork.name}|{fork.info.get('commit')}"
+        if key in self._probes:
+            return self._probes[key]
+        if not wait:
+            with self._probe_lock:
+                if key in self._probing:
+                    return None
+                self._probing.add(key)
+            threading.Thread(target=lambda: self._probe(key, path, fork), daemon=True).start()
+            return None
+        return self._probe(key, path, fork)
+
+    def _probe(self, key, path, fork):
+        pts = []
+        try:
+            for c in self.PROBE_CTX:
+                args = [fork.info["server"], "-m", path, "-c", str(c), "-ngl", "999", "-ub", "512", "-b", "512",
+                        "-fa", "on", "--parallel", "1", "--port", "1", "-lv", "4", "--fit", "on"]
+                if fork.has_flag("--no-op-offload"):
+                    args.append("--no-op-offload")
+                p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                     errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                row, t0 = None, time.time()
+                try:
+                    for line in p.stdout:
+                        # | - CUDA0 (RTX 3080) | total = free + (self = model + context + compute) + unaccounted |
+                        if "memory_breakdown_print" in line and "CUDA" in line and "(" in line.split("|")[-3]:
+                            nums = [int(x) for x in __import__("re").findall(r"\d+", line.split("|")[-2])]
+                            if len(nums) >= 6:
+                                row = nums
+                                break
+                        if "exiting" in line or time.time() - t0 > 60:
+                            break
+                finally:
+                    p.kill()
+                    p.wait()
+                if not row:
+                    return None
+                # total = free + ( self = model + context + compute ) + unaccounted
+                pts.append((c, row[4] << 20, row[5] << 20))
+            (c0, k0, m0), (c1, k1, m1) = pts
+            kb, mb = (k1 - k0) / (c1 - c0), (m1 - m0) / (c1 - c0)
+            r = {"kv_a": int(k0 - kb * c0), "kv_b": kb, "cmp_a": int(m0 - mb * c0), "cmp_b": mb}
+            self._probes[key] = r
+            with open(self._probe_path, "w") as f:
+                json.dump(self._probes, f)
+            return r
+        except Exception:  # noqa: BLE001 - no projection: the formula stands
+            return None
+        finally:
+            self._probing.discard(key)
+
     # ------------------------------------------------------------ models
     def _header(self, path):
         m = os.path.getmtime(path)
@@ -155,7 +223,7 @@ class App:
                                   "drafter": os.path.join(d, draft) if draft else None}
         return found
 
-    def model_info(self, m, hw=None):
+    def model_info(self, m, hw=None, wait=False):
         hw = hw or self.hardware()
         s = self.cfg["models"].get(m["id"], {})
         try:
@@ -166,8 +234,8 @@ class App:
         extra = os.path.getsize(m["projector"]) if m["projector"] and s.get("vision", True) is not False else 0
         dr = int(os.path.getsize(m["drafter"]) * 1.3) if m.get("drafter") and s.get("draft") is not False else 0
         if dr and s.get("draft") is None:
-            base = self.evaluate(shape, s, hw, extra)
-            drafted = self.evaluate(shape, s, hw, extra + dr) if base["plan"]["mode"] == "gpu" else None
+            base = self.evaluate(shape, s, hw, extra, m["files"][0], wait)
+            drafted = self.evaluate(shape, s, hw, extra + dr, m["files"][0], wait) if base["plan"]["mode"] == "gpu" else None
             if drafted and drafted["plan"]["mode"] == "gpu":
                 info = drafted
                 info["plan"]["draft_enabled"] = True
@@ -175,7 +243,7 @@ class App:
                 info = base
                 info["plan"]["draft_enabled"] = False
         else:
-            info = self.evaluate(shape, s, hw, extra + dr)
+            info = self.evaluate(shape, s, hw, extra + dr, m["files"][0], wait)
         info["caps"] = self.caps(m, shape, self.forks.get(info["fork"]))
         return {**m, **self.with_suggestion(info, self.repo_of(m)), "settings": s, "repo": self.repo_of(m),
                 "projector_bytes": os.path.getsize(m["projector"]) if m["projector"] else 0,
@@ -203,8 +271,10 @@ class App:
             c += ["voice"]
         return c
 
-    def evaluate(self, shape, settings, hw, extra=0):
+    def evaluate(self, shape, settings, hw, extra=0, path=None, wait=False):
         fork, why = self.pick_fork(shape, settings.get("fork"))
+        if path:
+            shape = {**shape, "probe": self.probe(path, fork, wait)}
         moe_ok = not fork or fork.has_flag("--n-cpu-moe")
         auto = fit.auto_ctx(shape, hw, extra, settings)
         gpu = lambda s, a: fit.plan(shape, settings.get("ctx") or a, hw, extra, moe_offload=moe_ok, s=s)["mode"] == "gpu"
@@ -381,6 +451,20 @@ class Runner:
         self.media_at = {}       # model id -> when a request last brought an image or sound
         self.want = None         # the model last asked for: a load of any other one gives way to it
         self.log_path = os.path.join(app.home, "server.log")
+        threading.Thread(target=self._guard_ram, daemon=True).start()
+
+    RAM_FLOOR = 1 << 30          # below this much free RAM Windows starts swapping hard, then freezes
+
+    def _guard_ram(self):
+        """The safety net: a model that runs the machine out of RAM is stopped before Windows locks up."""
+        while True:
+            time.sleep(2)
+            c = self.current
+            if c and (c["plan"].get("cpu_bytes") or 0) > self.RAM_FLOOR and fit.ram()["free"] < self.RAM_FLOOR:
+                with self.cond:
+                    if self.current is c:
+                        self._stop()
+                        self.error = f"{c['model']}: stopped, RAM ran out"
 
     def public(self):
         c = self.current
@@ -489,6 +573,10 @@ class Runner:
             a += ["--jinja"]                         # use the model's own chat template (tools, reasoning)
         if fork.has_flag("--parallel"):
             a += ["--parallel", "1"]                 # one user: one slot, all KV for one conversation
+        if (plan.get("n_cpu_moe") or plan.get("mode") == "partial") and fork.has_flag("--no-op-offload"):
+            # otherwise prompt batches copy the CPU's weights into a GPU buffer: ~6 GB on Inkling 2,
+            # VRAM better spent keeping more of the model there for every word
+            a += ["--no-op-offload"]
         if kind in ("embed", "rerank"):
             # a whole input is embedded in one batch, so the batch is the longest input
             n = str(min(plan["ctx"], 8192))
@@ -530,7 +618,7 @@ class Runner:
         self.loading, self.error = mid, None
         try:
             m = self.app.scan()[mid]
-            info = self.app.model_info(m, self.app.hardware(fresh=True))
+            info = self.app.model_info(m, self.app.hardware(fresh=True), wait=True)
             self._stop()
             if "error" in info:
                 raise RuntimeError(info["error"])
@@ -542,6 +630,12 @@ class Runner:
             if not fork:
                 raise RuntimeError(info["fork_reason"])
             plan, s = info["plan"], info["settings"]
+            # weights copied into RAM can't be dropped when it runs short (no mmap, or locked): they must fit
+            pinned = (plan.get("cpu_bytes") or 0) if s.get("mmap") is False or s.get("mlock") else \
+                (plan.get("kv_bytes") or 0) if s.get("kv_gpu") is False else 0
+            free = fit.ram()["free"]
+            if pinned + 3 * self.RAM_FLOOR > free:            # and room for everything else
+                raise RuntimeError(f"needs {pinned / 2**30:.1f} GB of RAM, {free / 2**30:.1f} GB is free")
             port = _free_port()
             args = [fork.info["server"], "-m", m["files"][0], "--host", "127.0.0.1", "--port", str(port),
                     "-c", str(plan["ctx"]), "-ngl", str(plan["ngl"]), "--alias", mid]
@@ -582,6 +676,10 @@ class Runner:
                 if time.time() > deadline:
                     proc.kill()
                     raise RuntimeError("llama-server did not become ready in 15 minutes")
+                if fit.ram()["free"] < self.RAM_FLOOR:
+                    proc.kill()
+                    proc.wait()
+                    raise RuntimeError("stopped loading, RAM ran out")
                 time.sleep(0.1)
             _normal_priority(proc)                       # loaded: answers at full speed
             used = int(plan.get("gpu_bytes") or 0)       # the plan matches llama.cpp's own report within ~15 MB

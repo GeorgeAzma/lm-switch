@@ -188,7 +188,9 @@ const MTP = /[-_.]mtp$/i, shown = id => id.replace(MTP, "");
 window.addEventListener("pagehide", e => { if (!e.persisted) navigator.sendBeacon("/api/exit"); });
 // the drafter to fetch with a model: the current 8-bit one (as gguf.pick_drafter)
 const pickDraft = groups => { const d = (groups || []).filter(g => g.drafter); const ok = d.filter(g => !/[-_.]old\b/i.test(g.name)); return (ok.length ? ok : d).sort((a, b) => !/q8/i.test(a.name) - !/q8/i.test(b.name) || a.name.length - b.name.length)[0]; };
-const badges = ({ moe, vision, mtp, draft, id }) => [!!moe && h("span", { cls: "badge", "data-tip": "Only a few experts work on each word, so it runs fast for its size" }, "MoE"), !!draft && h("span", { cls: "badge", "data-tip": "A small drafter guesses ahead and the model checks it, for faster answers" }, "DSpark"),!!vision && h("span", { cls: "badge", "data-tip": "Sees pictures" }, "Vision"),
+const bn = n => n >= 1e9 ? `${(n / 1e9).toFixed(n < 1e10 ? 1 : 0).replace(/\.0$/, "")}B` : `${Math.round(n / 1e6)}M`;
+const badges = ({ moe, vision, mtp, draft, id, params, active }) => [!!params && h("span", { cls: "badge" }, bn(params)),
+  !!moe && h("span", { cls: "badge", "data-tip": active ? `Only ${bn(active)} of it works on each word, so it runs fast for its size` : "Only a few experts work on each word, so it runs fast for its size" }, "MoE"), !!draft && h("span", { cls: "badge", "data-tip": "A small drafter guesses ahead and the model checks it, for faster answers" }, "DSpark"),!!vision && h("span", { cls: "badge", "data-tip": "Sees pictures" }, "Vision"),
   !!mtp && h("span", { cls: "badge", "data-tip": "Drafts ahead with its own head, for faster answers" }, "MTP")];
 
 // a download is a pill that fills with light as it arrives, like a slider filling to its value
@@ -214,8 +216,9 @@ function modelRow(m) {
   const row = h("div", { cls: "row" + (current() === m.id ? " on" : "") + (loaded ? " loaded" : ""), style: "cursor:pointer",
     onclick: e => e.target.closest(".bar, .ctx, .eng, .x, .err, pre, .sets") || choose(m) },
     h("div", { cls: "top" },
-      h("span", { cls: "name", title: m.shape ? [m.id, m.shape.arch, size(m.shape.total_bytes)].join(" · ") : null, }, shown(m.id)),
-      badges({ moe: m.shape?.moe, vision: m.caps?.includes("image"), mtp: m.shape?.mtp && !m.drafter, draft: m.drafter, id: m.id }),
+      h("span", { cls: "name", title: m.shape ? [m.id, m.shape.arch, size(m.shape.total_bytes)].join(" · ") : null, }, shown(m.id))),
+    h("div", { cls: "sub" },
+      badges({ params: m.shape?.params, active: m.shape?.active_params, moe: m.shape?.moe, vision: m.caps?.includes("image"), mtp: m.shape?.mtp && !m.drafter, draft: m.drafter, id: m.id }),
       eng),
     m.error ? h("div", { cls: "err" }, m.error) : p && fitBar({
       fixed: p.fixed, per: p.per_token, ctx: p.ctx, auto: !s.ctx, max: m.shape.n_ctx_train, loading,

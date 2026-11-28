@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pills demo</title>
+<link rel="stylesheet" href="./style.css">
+<style>
+  body { grid-template-columns: 320px 1fr; }
+  .demo { padding: 24px; display: flex; flex-direction: column; gap: 28px; }
+  .demo h2 { font-size: 13px; color: var(--ink-2); margin: 0 0 10px; text-transform: none; letter-spacing: .02em; }
+  .sets { margin: 0; }
+</style>
+</head>
+<body>
+<aside class="rail"><div id="lib" class="rows"></div></aside>
+<main class="chat">
+  <div class="view demo">
+    <section>
+      <h2>settings — sliders (fill with light)</h2>
+      <div class="sets">
+        <div class="section">Answers</div>
+        <!-- temperature: value 0.8, default 0.8 (mine) -->
+        <div class="set num">
+          <span class="lbl">Temperature</span>
+          <span class="val mine">0.80</span>
+          <i class="lit"><span class="lbl">Temperature</span><span class="val mine">0.80</span></i>
+          <i class="mark" style="left:50%"></i>
+        </div>
+        <!-- top_p: value 0.95, default 0.95 -->
+        <div class="set num">
+          <span class="lbl">Top P</span>
+          <span class="val mine">0.95</span>
+          <i class="lit" style="clip-path:inset(0 5% 0 0 round 10px)"><span class="lbl">Top P</span><span class="val mine">0.95</span></i>
+          <i class="mark" style="left:95%"></i>
+        </div>
+        <!-- max_tokens: value 4k, default null (no mark) -->
+        <div class="set num">
+          <span class="lbl">Max length</span>
+          <span class="val">4k</span>
+          <i class="lit" style="clip-path:inset(0 60% 0 0 round 10px)"><span class="lbl">Max length</span><span class="val">4k</span></i>
+        </div>
+        <!-- context: value 32k, default 8k -->
+        <div class="set num">
+          <span class="lbl">Context</span>
+          <span class="val mine">32k</span>
+          <i class="lit" style="clip-path:inset(0 25% 0 0 round 10px)"><span class="lbl">Context</span><span class="val mine">32k</span></i>
+          <i class="mark" style="left:25%"></i>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>settings — choices (chips)</h2>
+      <div class="sets">
+        <div class="set seg">
+          <span class="lbl">Thinking</span>
+          <span class="opts"><b>auto</b><b class="on mine">on</b><b>off</b></span>
+        </div>
+        <div class="set seg">
+          <span class="lbl">Cache</span>
+          <span class="opts"><b>f32</b><b>bf16</b><b class="on mine">q8_0</b><b>q5_1</b><b>q4_1</b><b>q4_0</b></span>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>chat — meta pills (after a reply)</h2>
+      <div class="msg bot">
+        <p>Here is the answer you asked for, with a little detail about how it ran.</p>
+        <div class="tools">
+          <span class="meta" data-tip="How fast it answered, read the prompt, and how much the drafter got right">
+            <span class="pill">128 tok/s</span>
+            <span class="pill">412 ppt/s</span>
+            <span class="pill">94% drafted</span>
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>decide — question pills (fill with light as sure)</h2>
+      <div class="dqs" style="max-width:560px">
+        <div class="dq">
+          <div class="dhead">
+            <i class="dlit" style="width:82%"></i>
+            <span class="dtext">Is there a person in the picture?</span>
+            <span class="dans">Yes</span>
+            <button class="tool"><svg class="icon" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+          </div>
+        </div>
+        <div class="dq">
+          <div class="dhead">
+            <i class="dlit" style="width:45%"></i>
+            <span class="dtext">What is the main color?</span>
+            <span class="dans">blue</span>
+            <button class="tool"><svg class="icon" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+          </div>
+        </div>
+        <div class="dq">
+          <div class="dhead">
+            <i class="dlit" style="width:0%"></i>
+            <span class="dtext">Where is the cup?</span>
+            <span class="dot"></span>
+            <button class="tool"><svg class="icon" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>rail — badges + tags</h2>
+      <div class="row">
+        <div class="top">
+          <span class="name">qwen3-8b-instruct-q4_0</span>
+          <span class="badge">MoE</span>
+          <span class="badge have">Vision</span>
+          <span class="badge">MTP</span>
+        </div>
+      </div>
+      <div class="tagres" style="margin-top:12px">
+        <span class="tg on">red</span><span class="tg on">cup</span><span class="tg">table</span><span class="tg">window</span>
+      </div>
+    </section>
+  </div>
+</main>
+</body>
+</html>

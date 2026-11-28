@@ -83,11 +83,17 @@ def describe(headers, total_size):
 
     layer = [0] * n_layer
     expert = [0] * n_layer
-    other, known, types = 0, 0, set()
+    other, known, types, params, exp_params = 0, 0, set(), 0, 0
     for h, size in headers:
         known += size
         for t in h["tensors"]:
             types.add(t["type"])
+            n = 1
+            for d in t["dims"]:
+                n *= d
+            params += n
+            if "_exps" in t["name"]:
+                exp_params += n
         for name, b in gguf.tensor_sizes(h, size).items():
             m = _LAYER_RE.match(name)
             if m and int(m.group(1)) < n_layer:
@@ -187,6 +193,10 @@ def describe(headers, total_size):
         "other_bytes": other,
         "total_bytes": total_size,
         "moe": bool(g("expert_count", 0)),
+        "params": int(params * scale),
+        # active per word: all but the experts it doesn't pick
+        "active_params": int((params - exp_params * (1 - (g("expert_used_count", 0) or 0) / (g("expert_count", 0) or 1))) * scale)
+                         if g("expert_count", 0) else int(params * scale),
         "types": sorted(types),
     }
 
@@ -224,6 +234,9 @@ def plan(shape, ctx, hw, extra_bytes=0, moe_offload=True, s=None):
         p["mtp_enabled"] = bool(shape.get("mtp")) and s.get("mtp", True) is not False and s.get("ngl") != 0
     if p.get("mode") in ("moe", "partial"):
         p["fixed"] = max(0, int(p["gpu_bytes"] - p["per_token"] * p["ctx"]))
+    # what lives in RAM: weights left off the GPU, and the cache when it's kept there
+    p["cpu_bytes"] = int(p["weights"] if p["mode"] == "cpu" else max(0, p["vram_need"] - p["gpu_bytes"])) \
+        + (p["kv_bytes"] if (s or {}).get("kv_gpu") is False else 0)
     return p
 
 
@@ -243,6 +256,15 @@ def _plan(shape, ctx, hw, extra_bytes=0, moe_offload=True, s=None):
     kv_fixed = shape.get("swa_per_token", 0) * (kb + vb) / 2 * (shape.get("swa_window", 0) + ub)
     state = shape.get("state_bytes", 0) * (3 if mtp else 1)     # speculative drafts keep rollback copies
     compute = _compute_buf(shape, ctx, ub, fa) * (1.8 if mtp else 1)   # the draft has its own graph
+    cmp_tok = ub * 2 * (1.8 if mtp else 1)
+    pr = shape.get("probe")
+    if pr:      # llama.cpp's own projection (f16 cache, 512 batch): cache and state, compute buffer
+        q = (kb + vb) / 2
+        kv_tok = pr["kv_b"] * q + (shape.get("mtp_per_token", 0) * q if mtp else 0)
+        kv_fixed, state = pr["kv_a"] * q, shape.get("state_bytes", 0) * (2 if mtp else 0)
+        cmp_tok = pr["cmp_b"] * ub / 512 * (1.8 if mtp else 1)
+        compute = pr["cmp_a"] * ub / 512 * (1.8 if mtp else 1) + cmp_tok * ctx \
+            + (0 if fa else ub * ctx * (shape.get("n_head") or 32) * 4)
     kv_gpu = s.get("kv_gpu", True) is not False
     kv = int(kv_tok * ctx + kv_fixed)
 
@@ -251,7 +273,7 @@ def _plan(shape, ctx, hw, extra_bytes=0, moe_offload=True, s=None):
     weights = shape["total_bytes"] + extra_bytes - shape.get("embd_cpu", 0)
     gpu_kv = kv if kv_gpu else 0
     need = weights + state + gpu_kv + compute + GPU_OVERHEAD
-    per_token = (kv_tok if kv_gpu else 0) + ub * 2 * (1.8 if mtp else 1) + (0 if fa else ub * (shape.get("n_head") or 32) * 4)
+    per_token = (kv_tok if kv_gpu else 0) + cmp_tok + (0 if fa else ub * (shape.get("n_head") or 32) * 4)
     base = {"ctx": ctx, "vram_need": int(need), "kv_bytes": kv, "weights": weights,
             "vram_free": vram, "vram_total": hw["vram_total"], "ram_free": ram_free,
             "per_token": per_token, "fixed": int(need - per_token * ctx)}
