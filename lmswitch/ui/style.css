@@ -326,3 +326,9 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
   border: 1px solid var(--line); box-shadow: 0 4px 16px #0000002e; pointer-events: none; opacity: 0; transform: translateY(-2px);
   transition: opacity .12s, transform .12s; }
 #tip.on { opacity: 1; transform: none; }
+#tip .sim { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+#tip .sim b { font-size: 16px; font-variant-numeric: tabular-nums; }
+#tip .sim span { color: var(--ink-2); }
+#tip .pair { display: flex; gap: 6px; }
+#tip .pair + .pair { margin-top: 2px; }
+#tip .pair::before { content: ""; flex: none; width: 6px; height: 6px; margin-top: 6px; border-radius: 50%; background: var(--accent); }

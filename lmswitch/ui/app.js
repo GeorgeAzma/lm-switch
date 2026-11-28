@@ -17,16 +17,16 @@ document.body.append(tipEl);
 let tipFor = null, tipT = 0, tipWarm = 0;
 const tipHide = () => { clearTimeout(tipT); tipFor = null; if (tipEl.classList.contains("on")) tipWarm = performance.now(); tipEl.classList.remove("on"); };
 addEventListener("pointerover", e => {
-  const el = e.target.closest?.("[title], [data-tip]");
+  const el = e.target.closest?.("[title], [data-tip], .rich-tip");
   if (el === tipFor) return;
   tipHide();
   if (!el || e.pointerType === "touch") return;
   if (el.title) { el.dataset.tip = el.title; el.removeAttribute("title"); }
-  if (!el.dataset.tip) return;
+  if (!el.dataset.tip && !el.tipNode) return;
   tipFor = el;
   tipT = setTimeout(() => {
     if (tipFor !== el || busy || !el.isConnected) return;
-    tipEl.textContent = el.dataset.tip;
+    if (el.tipNode) tipEl.replaceChildren(el.tipNode()); else tipEl.textContent = el.dataset.tip;
     const r = el.getBoundingClientRect(), w = tipEl.offsetWidth, hh = tipEl.offsetHeight;
     const x = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2));
     const below = r.bottom + 6 + hh < innerHeight;

@@ -5,7 +5,7 @@ let E = JSON.parse(localStorage.embed || "null") || {
   lines: "A cat sleeps on the warm windowsill.\nA kitten naps in the sun.\nThe stock market fell sharply today.\nInvestors sold shares after the report.\nHow do I bake sourdough bread?\nMix flour, water and starter, then let it rise.\nThe dog chased the ball across the park.",
   query: "pets resting" };
 const vecs = new Map();     // model + text -> unit vector
-let hoverLine = -1, embedSeq = 0;
+let hoverLine = -1, hoverPair = -1, embedSeq = 0;
 const saveE = () => localStorage.embed = JSON.stringify(E);
 const unit = v => { const n = Math.hypot(...v) || 1; return v.map(x => x / n); };
 const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
@@ -111,15 +111,29 @@ function redrawMap() {
   const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)], pad = 24;
   const X = x => pad + (x - x0) / (x1 - x0 || 1) * (W - 2 * pad), Y = y => pad + (y - y0) / (y1 - y0 || 1) * (H - 2 * pad);
   g.font = "12px system-ui, sans-serif"; g.textBaseline = "middle";
-  xy.forEach(([x, y], i) => {
-    const isQ = q && i === xy.length - 1, hot = i === hoverLine;
-    g.fillStyle = isQ ? acc : i === odd ? warm : hot ? ink : ink2;
-    g.beginPath(); g.arc(X(x), Y(y), isQ || hot ? 5 : 4, 0, 7); g.fill();
-    const t = labels[i].length > 28 ? labels[i].slice(0, 27) + "…" : labels[i];
-    g.fillStyle = isQ ? acc : hot ? ink : ink2;
-    const tx = X(x) + 8, w = g.measureText(t).width;
-    g.fillText(t, tx + w > W ? X(x) - 8 - w : tx, Y(y));
+  const hotAt = i => i === hoverLine || i === hoverPair, isQ = i => q && i === xy.length - 1;
+  // dots first, then labels: each takes the first free spot around its dot (right, left, above, below),
+  // and a label with no free spot stays hidden until you point at it. The pointed-at ones place first.
+  const P = xy.map(([x, y]) => [X(x), Y(y)]), boxes = P.map(([px, py]) => [px - 5, py - 5, px + 5, py + 5]);
+  xy.forEach((_, i) => {
+    g.fillStyle = isQ(i) ? acc : i === odd ? warm : hotAt(i) ? ink : ink2;
+    g.beginPath(); g.arc(P[i][0], P[i][1], isQ(i) || hotAt(i) ? 5 : 4, 0, 7); g.fill();
   });
+  const order = [...xy.keys()].sort((a, b) => (hotAt(b) - hotAt(a)) || (isQ(b) - isQ(a)) || ((b === odd) - (a === odd)));
+  const hit = (r, s) => r[0] < s[2] && s[0] < r[2] && r[1] < s[3] && s[1] < r[3];
+  const placed = [];
+  for (const i of order) {
+    const full = labels[i], t = hotAt(i) || full.length <= 28 ? full : full.slice(0, 27) + "…";
+    const w = Math.min(g.measureText(t).width, W - 16), hh = 14, [px, py] = P[i];
+    const spots = [[px + 8, py - hh / 2], [px - 8 - w, py - hh / 2], [px - w / 2, py - 8 - hh], [px - w / 2, py + 8]];
+    const at = spots.map(([x, y]) => [Math.max(4, Math.min(W - 4 - w, x)), Math.max(2, Math.min(H - 2 - hh, y))])
+      .map(([x, y]) => [x, y, x + w, y + hh])
+      .find(r => !placed.some(s => hit(r, s)) && !boxes.some((b, k) => k !== i && hit(r, b)));
+    if (!at) continue;
+    placed.push(at);
+    g.fillStyle = isQ(i) ? acc : hotAt(i) ? ink : ink2;
+    g.fillText(t, at[0], at[1] + hh / 2, w);
+  }
 }
 
 // similarity grid: darker = closer in meaning
@@ -128,8 +142,27 @@ function drawGrid(lines, L) {
   const n = L.length, S = L.map(a => L.map(b => dot(a, b)));
   const off = S.flatMap((r, i) => r.filter((_, j) => j !== i)), lo = Math.min(...off), hi = Math.max(...off);
   el.style.gridTemplateColumns = `repeat(${n}, 1fr)`;
-  el.replaceChildren(...S.flatMap((r, i) => r.map((s, j) => h("i", {
-    style: `opacity:${i === j ? 1 : (.08 + .92 * (s - lo) / (hi - lo || 1)).toFixed(3)}`, title: `${s.toFixed(2)}  ${lines[i].slice(0, 40)} · ${lines[j].slice(0, 40)}`,
-    onpointerenter: () => { hoverLine = i; redrawMap(); }, onpointerleave: () => { hoverLine = -1; redrawMap(); } }))));
+  // how alike, said against the other pairs here (raw cosines differ a lot between models)
+  const word = s => { const t = (s - lo) / (hi - lo || 1); return t > .8 ? "the closest here" : t > .55 ? "close" : t > .3 ? "somewhat alike" : "far apart"; };
+  const cut = t => t.length > 90 ? t.slice(0, 89) + "…" : t;
+  el.replaceChildren(...S.flatMap((r, i) => r.map((s, j) => {
+    const cell = h("i", { cls: "rich-tip", style: `opacity:${i === j ? 1 : (.08 + .92 * (s - lo) / (hi - lo || 1)).toFixed(3)}`,
+      onpointerenter: () => { hoverLine = i; hoverPair = j; redrawMap(); }, onpointerleave: () => { hoverLine = hoverPair = -1; redrawMap(); } });
+    cell.tipNode = () => i === j ? h("div", { cls: "pair" }, cut(lines[i]))
+      : h("div", {}, h("div", { cls: "sim" }, h("b", {}, s.toFixed(2)), h("span", {}, word(s))),
+        h("div", { cls: "pair" }, cut(lines[i])), h("div", { cls: "pair" }, cut(lines[j])));
+    return cell;
+  })));
 }
 addEventListener("resize", () => activeView() === "embed" && redrawMap());
+// pointing at a dot on the map shows its whole label, even one that had no room
+addEventListener("pointermove", e => {
+  const c = e.target.closest?.("#embed canvas.map");
+  if (!c || !mapState) return;
+  const r = c.getBoundingClientRect(), { xy } = mapState, pad = 24, W = c.clientWidth, H = c.clientHeight;
+  const xs = xy.map(p => p[0]), ys = xy.map(p => p[1]), [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const X = x => pad + (x - x0) / (x1 - x0 || 1) * (W - 2 * pad), Y = y => pad + (y - y0) / (y1 - y0 || 1) * (H - 2 * pad);
+  let best = -1, bd = 14 ** 2;
+  xy.forEach(([x, y], i) => { const d = (X(x) - (e.clientX - r.left)) ** 2 + (Y(y) - (e.clientY - r.top)) ** 2; if (d < bd) { bd = d; best = i; } });
+  if (best !== hoverLine) { hoverLine = best; hoverPair = -1; redrawMap(); }
+});
