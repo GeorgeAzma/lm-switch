@@ -21,7 +21,7 @@ FLAG_RE = re.compile(r'"(--?[a-z][a-z0-9-]*)"')
 # option values and routes we act on, found as string literals in the source
 FEATURES = ("draft-mtp", "input_audio", "input_video", "/v1/audio/speech", "/v1/realtime", "/v1/systemone",
             "/v1/messages", "/v1/embeddings", "/v1/rerank")
-SCAN = 2                     # bump when _scan learns something new; built forks are rescanned
+SCAN = 3                     # bump when _scan learns something new; built forks are rescanned
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -198,7 +198,10 @@ class Fork:
         cli = read("common/*.cpp", "tools/server/*.cpp", "examples/server/*.cpp")
         flags = sorted(set(FLAG_RE.findall(cli)))
         features = [v for v in FEATURES if f'"{v}"' in cli]
-        return {"archs": archs, "types": types, "flags": flags, "features": features, "scan": SCAN}
+        # the cache types this build takes (forks add their own, e.g. PrismML's 2-bit pq2_0m)
+        m = re.search(r"kv_cache_types\s*=\s*\{(.*?)\};", read("common/arg.cpp"), re.S)
+        kv = [t.lower() for t in re.findall(r"GGML_TYPE_(\w+)", m.group(1))] if m else []
+        return {"archs": archs, "types": types, "flags": flags, "features": features, "kv_types": kv, "scan": SCAN}
 
     def remove(self):
         shutil.rmtree(self.dir, ignore_errors=True)

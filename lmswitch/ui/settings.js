@@ -8,7 +8,9 @@ const onoff = v => v ? "on" : "off";
 const isMoe = m => m.shape?.moe, nLayer = m => m.shape?.n_layer || 99;
 const cores = () => navigator.hardwareConcurrency || 16;
 const KVT = ["f32", "bf16", "f16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl"];
-const KVB = { f32: 4, f16: 2, bf16: 2, q8_0: 34 / 32, q5_1: 24 / 32, q5_0: 22 / 32, q4_1: 20 / 32, q4_0: 18 / 32, iq4_nl: 18 / 32 };
+const KVB = { f32: 4, f16: 2, bf16: 2, q8_0: 34 / 32, q5_1: 24 / 32, q5_0: 22 / 32, q4_1: 20 / 32, q4_0: 18 / 32, iq4_nl: 18 / 32, pq2_0m: 36 / 128 };
+// the standard types, then any smaller ones the model's engine adds (PrismML: pq2_0m, 2-bit)
+const kvt = m => KVT.concat((m.kv_types || []).filter(t => KVB[t] && !KVT.includes(t)));
 // what one half of the cache costs at this context, so the choice shows its price
 const kvBytes = (m, half, t, ctx) => (m.shape?.[half] || 0) * KVB[t] / 2 * (ctx ?? m.plan?.ctx ?? 0);
 const kOf = m => m.settings?.kv || m.plan?.kv || "f16";
@@ -30,8 +32,8 @@ const SET = [
   { k: "ctx", tip: "How much of the conversation it can see at once", core: true, g: "Speed and memory", label: "Context", words: "context length n_ctx tokens -c", log: true, min: 512, max: m => m.shape?.n_ctx_train || 32768, step: 256, snap: x => x < 4096 ? p2(x) : Math.round(x / 4096) * 4096,
     def: m => m.plan?.auto_ctx, fmt: v => kctx(v),
     cost: (v, m) => kvBytes(m, "k_per_token", kOf(m), v) + kvBytes(m, "v_per_token", m.settings?.kv_v || kOf(m), v) },
-  { k: "kv", tip: "Smaller types fit more context at a little accuracy", core: true, g: "Speed and memory", label: "Cache", words: "kv cache type k cache ctk cache-type-k quantize q8_0 q4_0 q5_1", list: KVT, def: kOf, fmt: (v, m) => (v || kOf(m)) + (m.settings?.kv_v && m.settings.kv_v !== (v || "f16") ? " · V " + m.settings.kv_v : ""), },
-  { k: "kv_v", tip: "Different K and V types run slower", g: "Speed and memory", label: "V cache", words: "kv cache type ctv cache-type-v quantize q8_0 q4_0 q5_1", list: KVT, def: kOf, fmt: (v, m) => v || kOf(m), cost: (v, m) => kvBytes(m, "v_per_token", v || kOf(m)), only: m => m.shape?.v_per_token },
+  { k: "kv", tip: "Smaller types fit more context at a little accuracy", core: true, g: "Speed and memory", label: "Cache", words: "kv cache type k cache ctk cache-type-k quantize q8_0 q4_0 q5_1", list: kvt, def: kOf, fmt: (v, m) => (v || kOf(m)) + (m.settings?.kv_v && m.settings.kv_v !== (v || "f16") ? " · V " + m.settings.kv_v : ""), },
+  { k: "kv_v", tip: "Different K and V types run slower", g: "Speed and memory", label: "V cache", words: "kv cache type ctv cache-type-v quantize q8_0 q4_0 q5_1", list: kvt, def: kOf, fmt: (v, m) => v || kOf(m), cost: (v, m) => kvBytes(m, "v_per_token", v || kOf(m)), only: m => m.shape?.v_per_token },
   { k: "kv_gpu", tip: "Off frees VRAM and answers slower", g: "Speed and memory", label: "Cache on GPU", words: "kv offload nkvo no-kv-offload vram", choices: [null, false], fmt: v => onoff(v !== false) },
   { k: "ngl", tip: "Layers left off the GPU run on the CPU, slower", core: m => m.plan?.mode === "partial" || m.plan?.mode === "cpu", g: "Speed and memory", label: "GPU layers", words: "ngl offload n-gpu-layers vram", min: 0, max: nLayer, step: 1,
     def: m => m.plan?.mode === "gpu" || m.plan?.mode === "moe" ? nLayer(m) : m.plan?.ngl ?? 0, fmt: (v, m) => v >= nLayer(m) ? "all" : int(v) },
@@ -129,7 +131,7 @@ function setRow(m, d) {
   if (d.text) return textRow(row, d, s, save);
 
   // a track over the whole range: t in [0, 1] is the position, values are snapped to sensible stops
-  const list = d.list;
+  const list = val(d.list, m);
   const min = list ? 0 : val(d.min, m), max = list ? list.length - 1 : Math.max(val(d.min, m) + d.step, val(d.max, m));
   const toT = x => {
     if (list) return Math.max(0, list.indexOf(x ?? def)) / max;

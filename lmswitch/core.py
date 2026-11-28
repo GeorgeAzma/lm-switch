@@ -349,7 +349,8 @@ class App:
         p = fit.plan(shape, settings.get("ctx") or auto, hw, extra, moe_offload=moe_ok, s=settings)
         p["auto_ctx"], p["kv"] = auto, settings.get("kv") or "f16"
         shape = {k: v for k, v in shape.items() if k not in ("layer_bytes", "expert_bytes", "types")}
-        return {"shape": shape, "plan": p, "fork": fork.name if fork else None, "fork_reason": why}
+        return {"shape": shape, "plan": p, "fork": fork.name if fork else None, "fork_reason": why,
+                "kv_types": fork.info.get("kv_types") if fork else None}
 
     def models(self):
         hw = self.hardware()
@@ -445,6 +446,16 @@ class App:
                     not any(isinstance(m, dict) and m.get("role") in ("system", "developer") for m in body["messages"]):
                 body["messages"] = [{"role": "system", "content": s["system"]}] + body["messages"]
         return body
+
+
+# A voice call (/v1/realtime) samples with the server's own defaults: no request carries them, so a model
+# that talks gets its sampling settings on the command line (and changing them restarts it).
+SAMPLING_FLAGS = {"temperature": "--temp", "top_p": "--top-p", "top_k": "--top-k", "min_p": "--min-p",
+                  "repeat_penalty": "--repeat-penalty", "presence_penalty": "--presence-penalty", "seed": "--seed"}
+
+
+def voice_sampling(s):
+    return [a for k, f in SAMPLING_FLAGS.items() if k in s for a in (f, str(s[k]))]
 
 
 def spec_on(v, plan, auto_key=None):
@@ -567,8 +578,10 @@ class Runner:
         """What the running server was started with; a change means a restart."""
         m = self.app.scan().get(mid) or {}
         draft = f"|{m['drafter']}" if m.get("drafter") else ""      # a drafter that arrives later restarts it
-        return load_sig(self.app.cfg["models"].get(mid, {})) + \
-            (f"|vision:{self.app.projector(m)}" if self.vision(mid, media) else "") + draft
+        s = self.app.cfg["models"].get(mid, {})
+        talks = "voice" in (self.live_caps.get(mid) or (None, []))[1]
+        return load_sig(s) + (f"|vision:{self.app.projector(m)}" if self.vision(mid, media) else "") + draft + \
+            ("|" + " ".join(voice_sampling(s)) if talks else "")
 
     def acquire(self, name, pick=False, media=False):
         """Ensure `name` is loaded; returns its port. Must be paired with release(port).
@@ -712,6 +725,8 @@ class Runner:
             if draft:
                 args += ["-md", m["drafter"], "-ngld", "999", "--spec-draft-n-max", "3"]
             args += self.default_args(fork, info["shape"], plan, {**s, "mtp": False} if draft else s)
+            if "voice" in (info.get("caps") or []) and self.vision(mid):
+                args += voice_sampling(s)
             args += fork.cfg.get("server_args", []) + s.get("args", [])
 
             log = open(self.log_path, "w", encoding="utf-8")
@@ -763,7 +778,8 @@ class Runner:
                 pass
             self.current = {"model": mid, "fork": fork.name, "proc": proc, "port": port, "inflight": 0,
                             "args": args, "plan": plan, "vram_used": used,
-                            "sig": load_sig(s) + (f"|vision:{self.app.projector(m)}" if vision else "") + (f"|{m['drafter']}" if m.get("drafter") else "")}
+                            "sig": load_sig(s) + (f"|vision:{self.app.projector(m)}" if vision else "") + (f"|{m['drafter']}" if m.get("drafter") else "")
+                            + ("|" + " ".join(voice_sampling(s)) if "voice" in (self.live_caps.get(mid) or (None, []))[1] else "")}
         except Cancelled:
             raise
         except Exception as e:

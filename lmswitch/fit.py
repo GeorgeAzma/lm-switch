@@ -207,7 +207,7 @@ def describe(headers, total_size):
 
 KV_TYPES = ["f32", "f16", "bf16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl"]
 KV_BYTES = {"f32": 4, "f16": 2, "bf16": 2, "q8_0": 34 / 32, "q5_1": 24 / 32, "q5_0": 22 / 32,
-            "q4_1": 20 / 32, "q4_0": 18 / 32, "iq4_nl": 18 / 32}       # bytes per cached element
+            "q4_1": 20 / 32, "q4_0": 18 / 32, "iq4_nl": 18 / 32, "pq2_0m": 36 / 128}       # bytes per cached element
 
 
 def _compute_buf(shape, ctx, ubatch=512, fa=True):
