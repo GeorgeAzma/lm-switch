@@ -17,6 +17,7 @@ const ICONS = {
   eject: "M12 5 5 14h14zM5 19h14",
   folder: "M3 6.5h6.5l2 2.5H21v10H3z",
   pause: "M9 6v12M15 6v12",
+  flip: "M12 4v16M9 7 4 12l5 5zM15 7l5 5-5 5z",
   play: "M8 5.5v13L18.5 12z",
 };
 function icon(name) {

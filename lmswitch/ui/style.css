@@ -1,14 +1,14 @@
 /* Tokens: space 4 8 12 16 24 32 · radius 6 10 · type 12 13 14 16 */
 :root {
   --bg: #f7f7f5; --rail: #efefec; --surface: #fff; --ink: #1c1c1a; --ink-2: #7a7a74; --line: #e2e1dc;
-  --accent: #3d5afe; --accent-soft: #3d5afe1f; --warm: #e8590c; --bad: #d6336c;
+  --accent: #3d5afe; --accent-soft: #3d5afe1f; --warm: #e8590c; --bad: #d6336c; --good: #2f9e44;
   --w: #2b2b29; --c: #2b2b2955;
   font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #161615; --rail: #1c1c1b; --surface: #232322; --ink: #ecebe7; --ink-2: #8f8e88; --line: #2e2e2c;
-          --accent: #8c9eff; --accent-soft: #8c9eff22; --warm: #ff8a4c; --bad: #ff6b9a; --w: #d9d8d3; --c: #d9d8d355; }
+          --accent: #8c9eff; --accent-soft: #8c9eff22; --warm: #ff8a4c; --bad: #ff6b9a; --good: #69db7c; --w: #d9d8d3; --c: #d9d8d355; }
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
@@ -245,6 +245,18 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
 .dans { font-weight: 600; white-space: nowrap; max-width: 45%; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .dans.quiet { font-weight: 400; color: var(--ink-2); }
 .dq.bad .dans { color: var(--bad); }
+/* yes is green and no is red, in the light and the word: read at a glance across many questions */
+.dq.yes .dlit { background: color-mix(in srgb, var(--good) 24%, transparent); }
+.dq.yes .dans { color: var(--good); }
+.dq.no .dlit { background: color-mix(in srgb, var(--bad) 20%, transparent); }
+.dq.no .dans { color: var(--bad); }
+.dans .tc { display: inline-block; padding: 0 6px; margin-left: 4px; border-radius: 6px; font-size: 12px; line-height: 18px;
+  color: var(--tc); background: color-mix(in srgb, var(--tc) 18%, transparent); }
+.tg.on { color: var(--tc, var(--ink)); background: color-mix(in srgb, var(--tc, var(--ink)) 18%, transparent); }
+.scene video.flip { transform: scaleX(-1); }
+.scene .lat { position: absolute; left: 8px; bottom: 8px; z-index: 2; padding: 0 8px; border-radius: 10px; font-size: 12px; line-height: 18px;
+  color: var(--ink-2); background: color-mix(in srgb, var(--surface) 80%, transparent); backdrop-filter: blur(8px); font-variant-numeric: tabular-nums; }
+.scene .corner.c2 { right: 44px; }
 .dq .tool { width: 24px; height: 24px; opacity: 0; }
 .dq:hover .tool { opacity: 1; }
 .dq .tool .icon { width: 14px; height: 14px; }
