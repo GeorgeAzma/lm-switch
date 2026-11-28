@@ -77,6 +77,26 @@ class Fork:
             return False
         return arch in self.info["archs"] and set(types) <= set(self.info["types"])
 
+    def quantizer(self):
+        """llama-quantize from this build; older builds compile it on first use (a minute or two)."""
+        q = self.info.get("quantize")
+        if q and os.path.exists(q):
+            return q
+        if not self.ready or self.status == "working" or not os.path.isdir(self.build):
+            return None
+        with open(self.log_path, "a", encoding="utf-8") as log:
+            try:
+                self._run(log, ["cmake", "--build", self.build, "--config", "Release", "--target", "llama-quantize",
+                                "-j", str(os.cpu_count() or 4)], msvc=True)
+            except RuntimeError:
+                return None
+        q = glob.glob(os.path.join(self.build, "**", "llama-quantize" + (".exe" if os.name == "nt" else "")), recursive=True)
+        if q:
+            self.info["quantize"] = os.path.abspath(q[0])
+            with open(self.info_path, "w") as f:
+                json.dump(self.info, f)
+        return self.info.get("quantize")
+
     def has_flag(self, flag):
         return flag in self.info.get("flags", [])
 
@@ -146,14 +166,16 @@ class Fork:
                 self._run(log, ["cmake", "-S", self.src, "-B", self.build, *gen, *args], msvc=True)
                 self.step = "compiling"
                 self._run(log, ["cmake", "--build", self.build, "--config", "Release",
-                                "--target", "llama-server", "-j", str(os.cpu_count() or 4)], msvc=True)
+                                "--target", "llama-server", "llama-quantize", "-j", str(os.cpu_count() or 4)], msvc=True)
 
                 exe = "llama-server.exe" if os.name == "nt" else "llama-server"
                 found = glob.glob(os.path.join(self.build, "**", exe), recursive=True)
                 if not found:
                     raise RuntimeError("build finished but llama-server was not found")
+                q = glob.glob(os.path.join(self.build, "**", "llama-quantize" + (".exe" if os.name == "nt" else "")), recursive=True)
                 self.info = {"commit": commit, "built_at": time.strftime("%Y-%m-%d %H:%M"),
-                             "server": os.path.abspath(found[0]), **self._scan()}
+                             "server": os.path.abspath(found[0]), "quantize": os.path.abspath(q[0]) if q else None,
+                             **self._scan()}
                 with open(self.info_path, "w") as f:
                     json.dump(self.info, f)
                 log.write(f"\nOK: {len(self.info['archs'])} architectures, server at {found[0]}\n")

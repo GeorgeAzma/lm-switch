@@ -15,7 +15,7 @@ MAINLINE = {"url": "https://github.com/ggml-org/llama.cpp", "ref": "master"}
 
 # per-model settings. Load settings restart the server; request settings are filled into
 # requests that leave them out, so every client gets them without a restart.
-LOAD_KEYS = ("fork", "ctx", "args", "ngl", "n_cpu_moe", "kv", "kv_v", "kv_gpu", "fa", "batch", "ubatch",
+LOAD_KEYS = ("vision_q", "fork", "ctx", "args", "ngl", "n_cpu_moe", "kv", "kv_v", "kv_gpu", "fa", "batch", "ubatch",
              "threads", "mmap", "mlock", "mtp", "mtp_n_max", "vision", "draft")
 REQUEST_KEYS = ("temperature", "top_p", "top_k", "min_p", "repeat_penalty", "presence_penalty",
                 "max_tokens", "seed", "system", "thinking", "thinking_budget")
@@ -46,6 +46,7 @@ class App:
         except (OSError, ValueError):
             self._probes = {}
         self._probing, self._probe_lock = set(), threading.Lock()
+        self._q4_jobs = {}       # projector path -> "making" | "failed: ..."
         self.trash = {}          # token -> (moved paths, restore fn)
         shutil.rmtree(os.path.join(self.home, "trash"), ignore_errors=True)
         self._hw = (0, None)
@@ -192,6 +193,61 @@ class App:
         finally:
             self._probing.discard(key)
 
+    # ------------------------------------------------------------ smaller vision
+    def projector(self, m):
+        """The projector a load uses: the Q4_0 copy once it's made, if that's what the model asks for."""
+        p = m.get("projector")
+        if p and self.cfg["models"].get(m["id"], {}).get("vision_q") == "q4_0":
+            q = self._q4_path(p)
+            if os.path.exists(q):
+                return q
+            self.make_q4(p)
+        return p
+
+    def _q4_path(self, p):
+        name = os.path.splitext(os.path.basename(p))[0]
+        return os.path.join(self.home, "derived", f"{name}-{os.path.getsize(p)}-Q4_0.gguf")
+
+    def projector_types(self, p):
+        """The precision most of the projector's weights are stored in, e.g. 'Q8_0', 'F16'."""
+        try:
+            ts = self._header(p)["tensors"]
+        except Exception:  # noqa: BLE001
+            return None
+        names = {0: "F32", 1: "F16", 2: "Q4_0", 8: "Q8_0", 30: "BF16"}
+        big = collections.Counter(t["type"] for t in ts if len(t["dims"]) >= 2)
+        return names.get(big.most_common(1)[0][0], "other") if big else None
+
+    def make_q4(self, p):
+        """Quantize a projector to Q4_0 in the background with llama-quantize."""
+        q = self._q4_path(p)
+        if os.path.exists(q) or p in self._q4_jobs:
+            return
+        self._q4_jobs[p] = "making"
+
+        def go():
+            try:
+                tool = next((t for f in self.forks.values() if f.ready and (t := f.quantizer())), None)
+                if not tool:
+                    raise RuntimeError("no build has llama-quantize")
+                os.makedirs(os.path.dirname(q), exist_ok=True)
+                r = subprocess.run([tool, "--allow-requantize", p, q + ".tmp", "Q4_0"], capture_output=True, text=True,
+                                   errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                if r.returncode or not os.path.exists(q + ".tmp"):
+                    raise RuntimeError((r.stdout + r.stderr).strip().splitlines()[-1:] or ["failed"])
+                os.replace(q + ".tmp", q)
+                self._q4_jobs.pop(p, None)
+                c = self.runner.current                   # the running model switches to the small copy
+                if c and c["sig"] != self.runner.sig(c["model"]):
+                    _quiet(self.runner.load, c["model"])
+            except Exception as e:  # noqa: BLE001
+                self._q4_jobs[p] = f"failed: {e}"
+                try:
+                    os.remove(q + ".tmp")
+                except OSError:
+                    pass
+        threading.Thread(target=go, daemon=True).start()
+
     # ------------------------------------------------------------ models
     def _header(self, path):
         m = os.path.getmtime(path)
@@ -231,7 +287,8 @@ class App:
         except Exception as e:  # noqa: BLE001
             return {**m, "error": f"unreadable GGUF: {e}", "settings": s}
         shape = fit.describe(heads, sum(sz for _, sz in heads))
-        extra = os.path.getsize(m["projector"]) if m["projector"] and s.get("vision", True) is not False else 0
+        proj = self.projector(m)
+        extra = os.path.getsize(proj) if proj and s.get("vision", True) is not False else 0
         dr = int(os.path.getsize(m["drafter"]) * 1.3) if m.get("drafter") and s.get("draft") is not False else 0
         if dr and s.get("draft") is None:
             base = self.evaluate(shape, s, hw, extra, m["files"][0], wait)
@@ -246,7 +303,11 @@ class App:
             info = self.evaluate(shape, s, hw, extra + dr, m["files"][0], wait)
         info["caps"] = self.caps(m, shape, self.forks.get(info["fork"]))
         return {**m, **self.with_suggestion(info, self.repo_of(m)), "settings": s, "repo": self.repo_of(m),
-                "projector_bytes": os.path.getsize(m["projector"]) if m["projector"] else 0,
+                "projector_bytes": os.path.getsize(proj) if proj else 0,
+                "projector_type": self.projector_types(m["projector"]) if m["projector"] else None,
+                "projector_q4": (os.path.getsize(self._q4_path(m["projector"])) if os.path.exists(self._q4_path(m["projector"]))
+                                 else int(os.path.getsize(m["projector"]) * 0.56)) if m["projector"] else 0,
+                "vision_q_state": self._q4_jobs.get(m["projector"]) if m["projector"] else None,
                 "drafter_bytes": os.path.getsize(m["drafter"]) if m.get("drafter") else 0}
 
     def caps(self, m, shape, fork):
@@ -506,7 +567,8 @@ class Runner:
         """What the running server was started with; a change means a restart."""
         m = self.app.scan().get(mid) or {}
         draft = f"|{m['drafter']}" if m.get("drafter") else ""      # a drafter that arrives later restarts it
-        return load_sig(self.app.cfg["models"].get(mid, {})) + ("|vision" if self.vision(mid, media) else "") + draft
+        return load_sig(self.app.cfg["models"].get(mid, {})) + \
+            (f"|vision:{self.app.projector(m)}" if self.vision(mid, media) else "") + draft
 
     def acquire(self, name, pick=False, media=False):
         """Ensure `name` is loaded; returns its port. Must be paired with release(port).
@@ -643,7 +705,7 @@ class Runner:
                 args += ["--n-cpu-moe", str(plan["n_cpu_moe"])]
             vision = self.vision(mid)
             if vision and fork.has_flag("--mmproj"):
-                args += ["--mmproj", m["projector"]]
+                args += ["--mmproj", self.app.projector(m)]
             # a drafter trained for this model guesses a few tokens ahead and the model checks them all at once:
             # faster answers, the same output. It takes the place of a built-in MTP head.
             draft = m.get("drafter") and spec_on(s.get("draft"), plan, "draft_enabled") and fork.has_flag("-md")
@@ -701,7 +763,7 @@ class Runner:
                 pass
             self.current = {"model": mid, "fork": fork.name, "proc": proc, "port": port, "inflight": 0,
                             "args": args, "plan": plan, "vram_used": used,
-                            "sig": load_sig(s) + ("|vision" if vision else "") + (f"|{m['drafter']}" if m.get("drafter") else "")}
+                            "sig": load_sig(s) + (f"|vision:{self.app.projector(m)}" if vision else "") + (f"|{m['drafter']}" if m.get("drafter") else "")}
         except Cancelled:
             raise
         except Exception as e:
