@@ -6,8 +6,11 @@ and runs the model on it automatically. Everything else (VS Code, Open WebUI, Cl
 just talks to `http://127.0.0.1:4545/v1`.
 
 ```
-python -m lmswitch            # or double-click lm-switch.cmd
+python -m lmswitch            # or double-click lm-switch.vbs on Windows
 ```
+
+The Windows launcher runs without a command window. Closing the app page unloads the model and exits
+the background service; opening it again starts a fresh session.
 
 Needs Python 3.10+, git, CMake, and a C++ toolchain (on Windows, Visual Studio with C++; plus the
 CUDA Toolkit for NVIDIA GPUs). It uses only the Python standard library.

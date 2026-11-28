@@ -97,10 +97,14 @@ function paint(el, m) {
   if (m.audio) kids.push(h("audio", { src: m.audio, controls: true }));
   if (m.error) kids.push(h("div", { cls: "err" }, m.error));
   if (m.pending && !m.content && !m.reasoning) kids.push(h("span", { cls: "caret" }));
-  if (!m.pending) kids.push(h("div", { cls: "tools" }, versions(m),
-    tool("retry", "Retry", () => retry(m)), tool("copy", "Copy", () => copyText(m.content)),
-    modelCaps().includes("speech") && m.content && tool("speak", "Read aloud", ev => speak(m, ev.currentTarget)),
-    m.meta && h("span", { cls: "meta", "data-tip": m.metaTip || null }, m.meta)));
+  if (!m.pending) {
+    const meta = Array.isArray(m.meta) ? m.meta : m.meta ? [m.meta] : [];
+    const pills = meta.map(p => h("span", { cls: "pill" }, p));
+    kids.push(h("div", { cls: "tools" }, versions(m),
+      tool("retry", "Retry", () => retry(m)), tool("copy", "Copy", () => copyText(m.content)),
+      modelCaps().includes("speech") && m.content && tool("speak", "Read aloud", ev => speak(m, ev.currentTarget)),
+      meta.length && h("span", { cls: "meta", "data-tip": m.metaTip || null }, pills)));
+  }
   el.replaceChildren(...kids);
 }
 function renderChat() { $("#msgs").replaceChildren(...[sysLine(), ...path().map(msgEl)].filter(Boolean)); save(); scrollEnd(); }
@@ -190,7 +194,7 @@ async function generate(m) {
     }
     if (m.reasoning && !m.thinkMs) m.thinkMs = performance.now() - tFirst;
     if (tm) [m.meta, m.metaTip] = stats(tm);
-    else if (tFirst) m.meta = `${(n / ((performance.now() - tFirst) / 1000)).toFixed(1)} tok/s`;
+    else if (tFirst) m.meta = [`${Math.round(n / ((performance.now() - tFirst) / 1000))} tok/s`];
   } catch (err) {
     if (err.name !== "AbortError") m.error = err.message;
   }
@@ -198,16 +202,18 @@ async function generate(m) {
   refresh(true);
 }
 
-// one quiet line: how fast it answered, how much it wrote, how long reading the prompt took and what the cache saved
+// quiet pills: how fast it answered, how fast it read the prompt, how much the drafter got right
 const secs = ms => ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`;
-const toks = x => x >= 1000 ? `${(x / 1000).toFixed(x < 10000 ? 1 : 0)}k` : String(x);
+const toks = n => n >= 1000 ? `${(n / 1000).toFixed(n < 10000 ? 1 : 0)}k` : String(n);
 function stats(t) {
-  const line = [`${t.predicted_per_second.toFixed(1)} tok/s`, `${toks(t.predicted_n)} tokens`];
-  if (t.prompt_n) line.push(`read ${toks(t.prompt_n)} in ${secs(t.prompt_ms)}`);
-  if (t.cache_n) line.push(`${toks(t.cache_n)} cached`);
-  if (t.draft_n) line.push(`${Math.round(100 * t.draft_n_accepted / t.draft_n)}% drafts kept`);
-  const tip = [`Reading ${Math.round(t.prompt_per_second || 0)} tok/s`, `writing ${secs(t.predicted_ms)}`].join(", ");
-  return [line.join(" · "), tip];
+  const pills = [`${Math.round(t.predicted_per_second)} tok/s`];
+  if (t.prompt_n) {
+    pills.push(`${Math.round(t.prompt_per_second)} prompt tok/s`, `${toks(t.prompt_n)} evaluated`);
+    if (t.cache_n) pills.push(`${toks(t.cache_n)} reused`);
+  } else if (t.cache_n) pills.push(`${toks(t.cache_n)} reused`);
+  if (t.draft_n) pills.push(`${Math.round(100 * t.draft_n_accepted / t.draft_n)}% drafted`);
+  const tip = [t.prompt_n && `evaluating ${toks(t.prompt_n)} in ${secs(t.prompt_ms)}`, `writing ${secs(t.predicted_ms)}`].filter(Boolean).join(", ");
+  return [pills, tip];
 }
 
 // ---------------------------------------------------------------- read aloud

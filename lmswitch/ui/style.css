@@ -42,7 +42,7 @@ code, pre, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospa
 .row .x:hover { color: var(--ink); background: var(--line); }
 .row .x.u { right: 48px; display: grid; place-items: center; }
 .row .x.u .icon { width: 14px; height: 14px; }
-.badge { flex: none; font-size: 11px; line-height: 18px; padding: 0 7px; border-radius: 9px; background: var(--chip); color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.badge { flex: none; font-size: 12px; line-height: 18px; padding: 0 8px; border-radius: 10px; background: var(--pill); color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .badge.have { background: var(--lit-mine); color: var(--ink); }
 .row .x.f { right: 26px; display: grid; place-items: center; }
 .row .x.f .icon { width: 14px; height: 14px; }
@@ -104,7 +104,7 @@ code, pre, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospa
 .msg .think { color: var(--ink-2); font-size: 13px; margin-bottom: 8px; }
 .msg .think summary { cursor: pointer; list-style: none; }
 .msg .think div { white-space: pre-wrap; border-left: 2px solid var(--line); padding-left: 12px; margin-top: 8px; }
-.msg .meta { font-size: 12px; color: var(--ink-2); margin-top: 4px; }
+.msg .meta { display: inline-flex; align-items: center; gap: 8px; margin-top: 4px; }
 .msg .err { color: var(--bad); white-space: pre-wrap; }
 .caret::after { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ink-2); animation: pulse 1s ease-in-out infinite; vertical-align: middle; }
 @keyframes pulse { 50% { opacity: .2; } }
@@ -137,11 +137,12 @@ code, pre, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospa
 #mic.rec .icon { animation: pulse 1s ease-in-out infinite; }
 main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dashed var(--accent); border-radius: 14px; pointer-events: none; }
 
-/* message tools: quiet until you point at the message; versions always show */
+/* message tools: quiet until you point at the message; model replies keep their actions always shown */
 .msg .tools { display: flex; align-items: center; margin-top: 4px; min-height: 28px; }
 .msg.user .tools { justify-content: flex-end; }
 .msg .tools .tool { width: 28px; height: 28px; opacity: 0; transition: opacity .12s; }
 .msg:hover .tools .tool, .msg .versions .tool { opacity: 1; }
+.msg.bot .tools .tool { opacity: 1; }
 .msg .tools .tool .icon { width: 16px; height: 16px; }
 .msg .tools .tool:hover { background: var(--surface); }
 .versions { display: inline-flex; align-items: center; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
@@ -165,7 +166,7 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
   --chip: #fff; }
 @media (prefers-color-scheme: dark) { :root { --lit: #ffffff1a; --lit-mine: #ffffff2b; --chip: #ffffff26; } }
 .sets { margin: 4px -2px 0; }
-.sets .section { padding: 12px 4px 6px; }
+.sets .section { display: block; width: fit-content; margin: 16px auto 8px; padding: 0 8px; border-radius: 10px; background: var(--chip); color: var(--ink); font-weight: 600; }
 .set { position: relative; display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px; margin-bottom: 4px;
   border-radius: 10px; background: var(--pill); font-size: 13px; user-select: none; transition: background .12s; }
 .set:hover { background: var(--pill-hover); }
@@ -188,8 +189,8 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
 /* the default, a small dot at the pill's foot */
 .set .mark { position: absolute; bottom: 3px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--ink-2); opacity: .55; pointer-events: none; z-index: 1; }
 /* choices: chips */
-.set .opts { display: flex; gap: 2px; margin-right: -8px; }
-.set .opts b { font-weight: 400; font-size: 12px; padding: 3px 9px; border-radius: 7px; color: var(--ink-2); transition: background .12s, color .12s; }
+.set .opts { display: flex; gap: 4px; margin-right: -8px; }
+.set .opts b { font-weight: 400; font-size: 12px; line-height: 22px; padding: 0 8px; border-radius: 10px; color: var(--ink-2); transition: background .12s, color .12s; }
 .set .opts b:hover { color: var(--ink); }
 .set .opts b.on { background: var(--chip); color: var(--ink); box-shadow: 0 1px 2px #0002; }
 .set .opts b.on.mine { font-weight: 600; }
@@ -197,7 +198,7 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
 .set.text.open { flex-wrap: wrap; padding: 8px 12px 10px; }
 .set.text.open > .val { display: none; }
 .set textarea { flex-basis: 100%; resize: vertical; margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--surface); font-size: 13px; line-height: 1.5; }
-.more { display: block; margin: 2px 0 0; padding: 4px 4px; font-size: 12px; color: var(--ink-2); }
+.more { display: block; margin: 2px auto 0; padding: 4px 8px; font-size: 12px; color: var(--ink-2); }
 .more:hover { color: var(--ink); }
 .sysline { margin: 0 0 8px; }
 .sysline .set { min-height: 36px; }
@@ -217,8 +218,9 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
   color: var(--ink-2); font-size: 13px; transition: background .12s, color .12s; }
 .scene .big .icon { width: 22px; height: 22px; }
 .scene .big:hover { color: var(--ink); background: var(--pill-hover); }
-.pill { display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 10px; color: var(--ink-2); }
-.pill:hover { color: var(--ink); background: var(--bg); }
+/* pill: a quiet rounded value */
+.pill { display: inline-flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 10px; background: var(--pill);
+  font-size: 12px; line-height: 18px; color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .dqs { display: flex; flex-direction: column; gap: 4px; flex: none; }
 .dstate, .dnew { width: 100%; min-height: 36px; padding: 9px 14px; border-radius: 10px; background: var(--pill); font-size: 13px; line-height: 18px; resize: none; overflow: hidden; }
 .dstate { margin-bottom: 4px; }
@@ -243,11 +245,11 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
 .dq.open { cursor: default; background: var(--pill-hover); padding-bottom: 10px; }
 .dq.open .dhead { cursor: pointer; }
 .dq .kinds, .dq .dopts, .dq .dans-all { margin: 4px 14px 0; }
-.kinds { display: flex; flex-wrap: wrap; gap: 2px; }
-.kinds b { font-weight: 400; font-size: 12px; padding: 3px 9px; border-radius: 7px; color: var(--ink-2); cursor: pointer; transition: background .12s, color .12s; }
+.kinds { display: flex; flex-wrap: wrap; gap: 4px; }
+.kinds b { font-weight: 400; font-size: 12px; line-height: 22px; padding: 0 8px; border-radius: 10px; color: var(--ink-2); cursor: pointer; transition: background .12s, color .12s; }
 .kinds b:hover { color: var(--ink); }
 .kinds b.on { background: var(--chip); color: var(--ink); box-shadow: 0 1px 2px #0002; }
-.dopts { display: block; width: calc(100% - 28px); padding: 7px 10px; border-radius: 8px; background: var(--pill); font-size: 12px; }
+.dopts { display: block; width: calc(100% - 28px); padding: 7px 10px; border-radius: 10px; background: var(--pill); font-size: 12px; }
 .dopts:focus { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ink) 22%, transparent); }
 .dans-all { display: flex; flex-direction: column; gap: 4px; }
 .dans-all:empty { display: none; }
@@ -261,7 +263,7 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
 .arow .val { width: 36px; text-align: right; font-variant-numeric: tabular-nums; }
 /* tags: every tag is a chip, the ones that fit are lit */
 .tagres { display: flex; flex-wrap: wrap; gap: 4px; }
-.tg { padding: 3px 9px; border-radius: 7px; font-size: 12px; color: var(--ink-2); }
+.tg { padding: 0 8px; border-radius: 10px; font-size: 12px; line-height: 18px; color: var(--ink-2); background: var(--pill); }
 .tg.on { color: var(--ink); background: var(--chip); }
 /* where: a pin with a ring as wide as its uncertainty, labelled with what it points at; it glides as answers move */
 .pins { position: absolute; inset: 0; pointer-events: none; }
@@ -270,8 +272,8 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
   border: 2px solid var(--pin); background: color-mix(in srgb, var(--pin) 16%, transparent); box-shadow: 0 0 0 1px #0005, 0 0 12px #0004;
   transition: width .35s, height .35s, left .35s, top .35s; }
 .pin i::after { content: ""; position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px; border-radius: 50%; background: var(--pin); }
-.pin span { position: absolute; left: 50%; bottom: calc(var(--r) + 6px); transform: translateX(-50%); white-space: nowrap; padding: 2px 8px; border-radius: 7px;
-  font-size: 12px; color: #fff; background: color-mix(in srgb, var(--pin) 70%, #000a); backdrop-filter: blur(6px); }
+.pin span { position: absolute; left: 50%; bottom: calc(var(--r) + 6px); transform: translateX(-50%); white-space: nowrap; padding: 0 8px; border-radius: 10px;
+  font-size: 12px; line-height: 18px; color: #fff; background: color-mix(in srgb, var(--pin) 70%, #000a); backdrop-filter: blur(6px); }
 
 /* embeddings */
 .embed { flex-direction: row; gap: 16px; padding: 32px 24px 24px; overflow: hidden; }

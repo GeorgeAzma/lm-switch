@@ -16,7 +16,7 @@ MAINLINE = {"url": "https://github.com/ggml-org/llama.cpp", "ref": "master"}
 # per-model settings. Load settings restart the server; request settings are filled into
 # requests that leave them out, so every client gets them without a restart.
 LOAD_KEYS = ("fork", "ctx", "args", "ngl", "n_cpu_moe", "kv", "kv_v", "kv_gpu", "fa", "batch", "ubatch",
-             "threads", "mmap", "mlock", "mtp", "vision", "draft")
+             "threads", "mmap", "mlock", "mtp", "mtp_n_max", "vision", "draft")
 REQUEST_KEYS = ("temperature", "top_p", "top_k", "min_p", "repeat_penalty", "presence_penalty",
                 "max_tokens", "seed", "system", "thinking", "thinking_budget")
 
@@ -163,9 +163,19 @@ class App:
         except Exception as e:  # noqa: BLE001
             return {**m, "error": f"unreadable GGUF: {e}", "settings": s}
         shape = fit.describe(heads, sum(sz for _, sz in heads))
-        extra = ((os.path.getsize(m["projector"]) if m["projector"] and s.get("vision", True) is not False else 0) +
-                 (int(os.path.getsize(m["drafter"]) * 1.3) if m.get("drafter") and s.get("draft", True) is not False else 0))
-        info = self.evaluate(shape, s, hw, extra)
+        extra = os.path.getsize(m["projector"]) if m["projector"] and s.get("vision", True) is not False else 0
+        dr = int(os.path.getsize(m["drafter"]) * 1.3) if m.get("drafter") and s.get("draft") is not False else 0
+        if dr and s.get("draft") is None:
+            base = self.evaluate(shape, s, hw, extra)
+            drafted = self.evaluate(shape, s, hw, extra + dr) if base["plan"]["mode"] == "gpu" else None
+            if drafted and drafted["plan"]["mode"] == "gpu":
+                info = drafted
+                info["plan"]["draft_enabled"] = True
+            else:
+                info = base
+                info["plan"]["draft_enabled"] = False
+        else:
+            info = self.evaluate(shape, s, hw, extra + dr)
         info["caps"] = self.caps(m, shape, self.forks.get(info["fork"]))
         return {**m, **self.with_suggestion(info, self.repo_of(m)), "settings": s, "repo": self.repo_of(m),
                 "projector_bytes": os.path.getsize(m["projector"]) if m["projector"] else 0,
@@ -304,6 +314,14 @@ class App:
                     not any(isinstance(m, dict) and m.get("role") in ("system", "developer") for m in body["messages"]):
                 body["messages"] = [{"role": "system", "content": s["system"]}] + body["messages"]
         return body
+
+
+def spec_on(v, plan, auto_key=None):
+    """Speculative drafting: on/off if set, else on when every weight is on the GPU (experts on the
+    CPU make each drafted word cost a full step: Inkling went 13.5 -> 1.8 tok/s)."""
+    if v is not None:
+        return bool(v)
+    return plan.get(auto_key, plan["mode"] == "gpu") if auto_key else plan["mode"] == "gpu"
 
 
 def load_sig(settings):
@@ -494,9 +512,16 @@ class Runner:
             a += ["--load-mode", ("mmap+mlock" if mmap else "mlock") if mlock else "none"]
         else:
             a += (["--no-mmap"] if not mmap and fork.has_flag("--no-mmap") else []) +                  (["--mlock"] if mlock and fork.has_flag("--mlock") else [])
-        if s.get("mtp", True) and shape.get("mtp") and plan["mode"] != "cpu" and fork.has_feature("draft-mtp"):
+        # drafts only pay when checking 4 words costs what 1 does: all weights on the GPU
+        if spec_on(s.get("mtp"), plan, "mtp_enabled") and shape.get("mtp") and fork.has_feature("draft-mtp"):
             # built-in multi-token-prediction head: ~1.5x faster decode on GPU, same output
-            a += ["--spec-type", "draft-mtp", "--spec-draft-n-max", "3", "--spec-draft-p-min", "0.1"]
+            a += ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(s.get("mtp_n_max", 3)),
+                  "--spec-draft-p-min", "0.1"]
+            # The planner prices MTP's draft KV using the selected target K/V types.
+            if k and fork.has_flag("-ctkd"):
+                a += ["-ctkd", k]
+            if v and fork.has_flag("-ctvd"):
+                a += ["-ctvd", v]
         return a
 
     def _start(self, mid):
@@ -527,7 +552,7 @@ class Runner:
                 args += ["--mmproj", m["projector"]]
             # a drafter trained for this model guesses a few tokens ahead and the model checks them all at once:
             # faster answers, the same output. It takes the place of a built-in MTP head.
-            draft = m.get("drafter") and s.get("draft", True) is not False and plan["mode"] != "cpu" and fork.has_flag("-md")
+            draft = m.get("drafter") and spec_on(s.get("draft"), plan, "draft_enabled") and fork.has_flag("-md")
             if draft:
                 args += ["-md", m["drafter"], "-ngld", "999", "--spec-draft-n-max", "3"]
             args += self.default_args(fork, info["shape"], plan, {**s, "mtp": False} if draft else s)

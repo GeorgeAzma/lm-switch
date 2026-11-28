@@ -31,7 +31,7 @@ def has_media(x, depth=0):
     return False
 
 
-def make_handler(app: core.App):
+def make_handler(app: core.App, on_exit=None, on_active=None):
     hf_cache = {}
 
     class H(BaseHTTPRequestHandler):
@@ -107,6 +107,12 @@ def make_handler(app: core.App):
         # ---------------------------------------------------------- /api (UI)
         def api(self, method, parts, q):
             a = parts[0]
+            if a == "exit" and method == "POST":
+                if on_exit:
+                    on_exit()
+                return self.send({"ok": True})
+            if on_active:
+                on_active()
             if a == "state":
                 return self.send({"hardware": app.hardware(), "runner": app.runner.public(),
                                   "forks": [f.public() for f in app.forks.values()],
@@ -268,4 +274,31 @@ def _quiet(fn, *a):
 def serve(app):
     srv = ThreadingHTTPServer((app.cfg["host"], app.cfg["port"]), make_handler(app))
     srv.daemon_threads = True
+    lock = threading.Lock()
+    close_timer = None
+
+    def cancel_close():
+        nonlocal close_timer
+        with lock:
+            if close_timer:
+                close_timer.cancel()
+                close_timer = None
+
+    def close_app():
+        nonlocal close_timer
+        with lock:
+            close_timer = None
+        app.runner.stop()
+        srv.shutdown()
+
+    def schedule_close():
+        nonlocal close_timer
+        with lock:
+            if close_timer:
+                close_timer.cancel()
+            close_timer = threading.Timer(2, close_app)
+            close_timer.daemon = True
+            close_timer.start()
+
+    srv.RequestHandlerClass = make_handler(app, schedule_close, cancel_close)
     return srv

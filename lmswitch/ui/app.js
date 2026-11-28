@@ -185,9 +185,10 @@ function renderLib() {
 
 // what a model can do beyond text, as small pills after its name; a "-mtp" file name becomes the MTP pill
 const MTP = /[-_.]mtp$/i, shown = id => id.replace(MTP, "");
+window.addEventListener("pagehide", e => { if (!e.persisted) navigator.sendBeacon("/api/exit"); });
 // the drafter to fetch with a model: the current 8-bit one (as gguf.pick_drafter)
-const pickDraft = groups => { const d = (groups || []).filter(g => g.drafter); const ok = d.filter(g => !/[-_.]old/i.test(g.name)); return (ok.length ? ok : d).sort((a, b) => !/q8/i.test(a.name) - !/q8/i.test(b.name) || a.name.length - b.name.length)[0]; };
-const badges = ({ moe, vision, mtp, draft, id }) => [!!moe && h("span", { cls: "badge", "data-tip": "Only a few experts work on each word, so it runs fast for its size" }, "MoE"), !!draft && h("span", { cls: "badge", "data-tip": "A small drafter guesses ahead and the model checks it, for faster answers" }, "DSpark"),!!vision && h("span", { cls: "badge", "data-tip": "Sees pictures" }, "vision"),
+const pickDraft = groups => { const d = (groups || []).filter(g => g.drafter); const ok = d.filter(g => !/[-_.]old\b/i.test(g.name)); return (ok.length ? ok : d).sort((a, b) => !/q8/i.test(a.name) - !/q8/i.test(b.name) || a.name.length - b.name.length)[0]; };
+const badges = ({ moe, vision, mtp, draft, id }) => [!!moe && h("span", { cls: "badge", "data-tip": "Only a few experts work on each word, so it runs fast for its size" }, "MoE"), !!draft && h("span", { cls: "badge", "data-tip": "A small drafter guesses ahead and the model checks it, for faster answers" }, "DSpark"),!!vision && h("span", { cls: "badge", "data-tip": "Sees pictures" }, "Vision"),
   !!mtp && h("span", { cls: "badge", "data-tip": "Drafts ahead with its own head, for faster answers" }, "MTP")];
 
 // a download is a pill that fills with light as it arrives, like a slider filling to its value

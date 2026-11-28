@@ -1,5 +1,6 @@
 import argparse
 import os
+import sys
 import threading
 import webbrowser
 
@@ -28,7 +29,8 @@ def main():
     if last and last in app.scan():
         threading.Thread(target=lambda: core._quiet(app.runner.load, last), daemon=True).start()
     url = f"http://{app.cfg['host']}:{app.cfg['port']}"
-    print(f"lm-switch  UI {url}   API {url}/v1   data {app.home}")
+    if sys.stdout:
+        print(f"lm-switch  UI {url}   API {url}/v1   data {app.home}")
     if not a.no_browser:
         webbrowser.open(url)
     try:
@@ -37,6 +39,7 @@ def main():
         pass
     finally:
         app.runner.stop()
+        srv.server_close()
 
 
 if __name__ == "__main__":

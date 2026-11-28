@@ -211,6 +211,23 @@ def _compute_buf(shape, ctx, ubatch=512, fa=True):
 
 
 def plan(shape, ctx, hw, extra_bytes=0, moe_offload=True, s=None):
+    """The VRAM bar shows only what sits on the GPU: experts or layers left in RAM don't fill it."""
+    s = s or {}
+    auto_mtp = s.get("mtp") is None and bool(shape.get("mtp")) and s.get("ngl") != 0
+    if auto_mtp:
+        base = _plan(shape, ctx, hw, extra_bytes, moe_offload, {**s, "mtp": False})
+        drafted = _plan(shape, ctx, hw, extra_bytes, moe_offload, s) if base.get("mode") == "gpu" else None
+        p = drafted if drafted and drafted.get("mode") == "gpu" else base
+        p["mtp_enabled"] = bool(drafted and drafted.get("mode") == "gpu")
+    else:
+        p = _plan(shape, ctx, hw, extra_bytes, moe_offload, s)
+        p["mtp_enabled"] = bool(shape.get("mtp")) and s.get("mtp", True) is not False and s.get("ngl") != 0
+    if p.get("mode") in ("moe", "partial"):
+        p["fixed"] = max(0, int(p["gpu_bytes"] - p["per_token"] * p["ctx"]))
+    return p
+
+
+def _plan(shape, ctx, hw, extra_bytes=0, moe_offload=True, s=None):
     """Place the model. `s` holds the load settings that change memory:
     kv / kv_v (cache types), ngl, n_cpu_moe, kv_gpu, ubatch, fa, mtp.
     Returns ngl / n_cpu_moe / mode and byte counts; vram_need(ctx) = fixed + per_token * ctx."""
