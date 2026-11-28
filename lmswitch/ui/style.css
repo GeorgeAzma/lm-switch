@@ -46,7 +46,11 @@ code, pre, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospa
 .badge.have { background: var(--lit-mine); color: var(--ink); }
 .row .x.f { right: 26px; display: grid; place-items: center; }
 .row .x.f .icon { width: 14px; height: 14px; }
-.row > .set.dl { margin: 0 24px 0 0; }
+.dline { display: flex; align-items: center; gap: 2px; }
+.dline .set.dl { flex: 1; min-width: 0; margin: 0 2px 0 0; cursor: pointer; }
+.dline .ic { flex: none; width: 24px; height: 24px; border-radius: 8px; display: grid; place-items: center; color: var(--ink-2); font-size: 16px; }
+.dline .ic:hover { color: var(--ink); background: var(--line); }
+.dline .ic .icon { width: 14px; height: 14px; }
 .set.dl .lit { transition: clip-path .9s linear; }
 .row .sub { display: flex; align-items: center; gap: 4px; margin-top: 4px; min-width: 0; }
 .row .sub .eng { margin-left: auto; }

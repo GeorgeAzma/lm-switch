@@ -112,30 +112,62 @@ class Downloads:
         if os.path.exists(state_path):     # resume what was downloading when we last stopped
             with open(state_path) as f:
                 for j in json.load(f):
-                    self.start(j["repo"], j["paths"], j["sizes"])
+                    self.start(j["repo"], j["paths"], j["sizes"], paused=j.get("paused", False))
 
     def _save(self):
-        live = [{"repo": j["repo"], "paths": j["paths"], "sizes": j["sizes"]}
-                for j in self.jobs.values() if j["status"] == "downloading"]
+        live = [{"repo": j["repo"], "paths": j["paths"], "sizes": j["sizes"], "paused": j["status"] == "paused"}
+                for j in self.jobs.values() if j["status"] in ("downloading", "paused")]
         with open(self.state_path, "w") as f:
             json.dump(live, f)
 
-    def start(self, repo, paths, sizes):
+    def start(self, repo, paths, sizes, paused=False):
         jid = f"{repo}/{paths[0]}"
         with self.lock:
             if jid in self.jobs and self.jobs[jid]["status"] == "downloading":
                 return jid
+            done = 0                              # what's already on disk, so a paused pill shows it
+            for p in paths:
+                dest = os.path.join(self.dir, repo, p)
+                done += os.path.getsize(dest) if os.path.exists(dest) else \
+                    os.path.getsize(dest + ".part") if os.path.exists(dest + ".part") else 0
             job = {"id": jid, "repo": repo, "paths": paths, "total": sum(sizes.get(p, 0) for p in paths),
-                   "done": 0, "status": "downloading", "error": None, "speed": 0, "cancel": False,
-                   "sizes": {p: sizes.get(p, 0) for p in paths}}
+                   "done": done, "status": "paused" if paused else "downloading", "error": None, "speed": 0,
+                   "cancel": False, "sizes": {p: sizes.get(p, 0) for p in paths}}
             self.jobs[jid] = job
             self._save()
-        threading.Thread(target=self._run, args=(job, sizes), daemon=True).start()
+        if not paused:
+            threading.Thread(target=self._run, args=(job, job["sizes"]), daemon=True).start()
         return jid
 
     def cancel(self, jid):
-        if jid in self.jobs:
-            self.jobs[jid]["cancel"] = True
+        """Stop and forget it: the partial file goes too."""
+        j = self.jobs.get(jid)
+        if not j:
+            return
+        if j["status"] == "downloading":
+            j["cancel"] = True
+        else:
+            j["status"] = "cancelled"
+            self._drop_parts(j)
+        with self.lock:
+            self._save()
+
+    def _drop_parts(self, j):
+        for p in j["paths"]:
+            try:
+                os.remove(os.path.join(self.dir, j["repo"], p) + ".part")
+            except OSError:
+                pass
+
+    def pause(self, jid):
+        j = self.jobs.get(jid)
+        if j and j["status"] == "downloading":
+            j["cancel"] = "pause"
+
+    def resume(self, jid):
+        j = self.jobs.get(jid)
+        if j and j["status"] in ("paused", "error"):
+            self.start(j["repo"], j["paths"], j["sizes"])
 
     def public(self):
         return [{k: v for k, v in j.items() if k not in ("cancel", "sizes")} for j in self.jobs.values()]
@@ -167,7 +199,11 @@ class Downloads:
                     with open(part, "ab" if have else "wb") as f:
                         while chunk := r.read(1 << 20):
                             if job["cancel"]:
-                                job["status"] = "cancelled"
+                                f.close()
+                                job["speed"] = 0
+                                job["status"] = "paused" if job["cancel"] == "pause" else "cancelled"
+                                if job["status"] == "cancelled":
+                                    self._drop_parts(job)
                                 return
                             f.write(chunk)
                             have += len(chunk)

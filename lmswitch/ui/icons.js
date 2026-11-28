@@ -16,6 +16,8 @@ const ICONS = {
   x: "M6 6l12 12M18 6 6 18",
   eject: "M12 5 5 14h14zM5 19h14",
   folder: "M3 6.5h6.5l2 2.5H21v10H3z",
+  pause: "M9 6v12M15 6v12",
+  play: "M8 5.5v13L18.5 12z",
 };
 function icon(name) {
   const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg");

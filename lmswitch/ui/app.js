@@ -166,12 +166,17 @@ function renderLib() {
   }
   libKey = key;
   const rows = [];
-  for (const d of S.downloads.filter(d => d.status === "downloading" || d.status === "error")) {
+  for (const d of S.downloads.filter(d => ["downloading", "paused", "error"].includes(d.status))) {
     let name = d.paths[0].split("/").pop().replace(/(-0+1-of-\d+)?\.gguf$/i, "");
     if (/mmproj/i.test(name)) name = name.replace(/[-_.]?mmproj.*$/i, "") + " vision";
     if (filter && !matches(name, filter)) continue;
-    rows.push(h("div", { cls: "row" }, dlPill(d, name), d.error && h("div", { cls: "err" }, d.error),
-      h("button", { cls: "x", title: "Cancel", onclick: () => api(`/api/downloads?id=${enc(d.id)}`, undefined, "DELETE").then(() => refresh()).catch(fail) }, "×")));
+    const go = d.status === "downloading" ? "pause" : "resume";
+    const pill = dlPill(d, name);
+    pill.onclick = () => api(`/api/downloads/${go}?id=${enc(d.id)}`, {}).then(() => refresh(true)).catch(fail);
+    rows.push(h("div", { cls: "row dlrow" }, h("div", { cls: "dline" }, pill,
+      h("button", { cls: "ic", title: go === "pause" ? "Pause" : "Resume", onclick: () => pill.click() }, icon(go === "pause" ? "pause" : "play")),
+      h("button", { cls: "ic", title: "Cancel", onclick: () => api(`/api/downloads?id=${enc(d.id)}`, undefined, "DELETE").then(() => refresh(true)).catch(fail) }, "×")),
+      d.error && h("div", { cls: "err" }, d.error)));
   }
   for (const m of MODELS) if (!filter || matches(m.id, filter)) rows.push(modelRow(m));
   const cm = MODELS.find(m => m.id === current());
@@ -198,7 +203,7 @@ function dlPill(d, name) {
   const t = d.total ? d.done / d.total : 0, left = d.speed > 0 ? (d.total - d.done) / d.speed : 0;
   const eta = !left ? "" : left < 60 ? " · <1 min" : left < 3600 ? ` · ${Math.round(left / 60)} min` : ` · ${(left / 3600).toFixed(1)} h`;
   const row = h("div", { cls: "set dl", "data-id": d.id }, h("span", { cls: "lbl" }, name),
-    h("span", { cls: "val" }, d.error ? "failed" : `${(d.done / GB).toFixed(1)} / ${size(d.total)}${eta}`));
+    h("span", { cls: "val" }, d.error ? "failed" : `${(d.done / GB).toFixed(1)} / ${size(d.total)}${d.status === "paused" ? " · paused" : eta}`));
   row.append(h("i", { cls: "lit", style: `clip-path:inset(0 ${(100 - t * 100).toFixed(2)}% 0 0 round 10px)` }, ...[...row.children].map(c => c.cloneNode(true))));
   return row;
 }

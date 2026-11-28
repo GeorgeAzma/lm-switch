@@ -188,6 +188,9 @@ def make_handler(app: core.App, on_exit=None, on_active=None):
             if a == "downloads" and method == "DELETE":
                 app.downloads.cancel(q["id"])
                 return self.send({"ok": True})
+            if a == "downloads" and len(parts) == 2 and parts[1] in ("pause", "resume"):
+                getattr(app.downloads, parts[1])(q["id"])
+                return self.send({"ok": True})
             self.send({"error": "unknown api"}, 404)
 
         # ---------------------------------------------------------- /v1 proxy
