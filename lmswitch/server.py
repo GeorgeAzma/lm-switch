@@ -219,6 +219,8 @@ def make_handler(app: core.App, on_exit=None, on_active=None):
             name = name or dict(urllib.parse.parse_qsl(query)).get("model", "")    # a file upload names it in the URL
             port = app.runner.acquire(name, media=has_media(data))
             if isinstance(data, dict) and method == "POST":
+                if path.startswith("/sdcpp/") and isinstance(data.get("model"), str):
+                    del data["model"]          # there "model" picks files; ours is already loaded
                 data = app.request_defaults(app.runner.current["model"], path, data)
                 body = json.dumps(data).encode()
             try:

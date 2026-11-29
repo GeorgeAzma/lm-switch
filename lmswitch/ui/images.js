@@ -48,7 +48,7 @@ async function make(m, prompt) {
   try {
     // the model's settings are filled in on the way (request defaults), so only the words go
     const res = await fetch(`/sdcpp/v1/${r.video ? "vid_gen" : "img_gen"}?model=${enc(m.id)}`, { method: "POST",
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: m.id, prompt }) });
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt }) });
     const job = await res.json().catch(() => ({}));
     if (!res.ok || !job.id) throw new Error(job.error?.message || job.error || res.statusText);
     for (;;) {
