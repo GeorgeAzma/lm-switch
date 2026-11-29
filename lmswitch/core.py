@@ -1,5 +1,6 @@
 """The app state: config, forks, model library, and the one running llama-server."""
 import collections
+import re
 import json
 import os
 import socket
@@ -46,6 +47,7 @@ class App:
         except (OSError, ValueError):
             self._probes = {}
         self._probing, self._probe_lock = set(), threading.Lock()
+        self.ocr = {}            # model id -> OCR family, so a picture alone gets the words it expects
         self._q4_jobs = {}       # projector path -> "making" | "failed: ..."
         self.trash = {}          # token -> (moved paths, restore fn)
         shutil.rmtree(os.path.join(self.home, "trash"), ignore_errors=True)
@@ -216,6 +218,22 @@ class App:
         name = os.path.splitext(os.path.basename(p))[0]
         return os.path.join(self.home, "derived", f"{name}-{os.path.getsize(p)}-Q4_0.gguf")
 
+    def ocr_family(self, m):
+        """Which OCR family a model is, by its projector, or by its name when the projector is a general one."""
+        try:
+            pt = self._header(m["projector"])["meta"].get("clip.projector_type") or ""
+        except Exception:  # noqa: BLE001
+            pt = ""
+        if pt in OCR_ASK and pt not in ("hunyuanvl", "glm"):
+            return pt
+        name = os.path.basename(m["files"][0]).lower()
+        if not re.search(r"ocr", name):
+            return None
+        if "hunyuan" in name: return "hunyuanvl"
+        if "glm" in name: return "glm"
+        if "nanonets" in name: return "nanonets"
+        return pt if pt in OCR_ASK else "ocr"
+
     def projector_types(self, p):
         """The precision most of the projector's weights are stored in, e.g. 'Q8_0', 'F16'."""
         try:
@@ -319,6 +337,9 @@ class App:
         else:
             info = self.evaluate(shape, s, hw, extra + dr, m["files"][0], wait)
         info["caps"] = self.caps(m, shape, self.forks.get(info["fork"]))
+        if "image" in info["caps"] and (fam := self.ocr_family(m)):
+            self.ocr[m["id"]] = fam
+            info["ocr"] = True
         return {**m, **self.with_suggestion(info, self.repo_of(m)), "settings": s, "repo": self.repo_of(m),
                 "projector_bytes": os.path.getsize(proj) if proj else 0,
                 "projector_type": self.projector_types(m["projector"]) if m["projector"] else None,
@@ -495,11 +516,14 @@ class App:
     def request_defaults(self, mid, path, body):
         """Fill the model's request settings into a request that doesn't set them itself."""
         s = self.cfg["models"].get(mid, {})
-        if not s or not isinstance(body, dict):
+        if not isinstance(body, dict):
             return body
         if path.startswith(("/v1/images/", "/sdcpp/v1/")):
             return image_defaults(s, path, body)
         anthropic = path.startswith("/v1/messages")
+        ask = OCR_ASK.get(self.ocr.get(mid))
+        if ask and (c := image_only(body)) is not None:
+            c.append({"type": "text", "text": ask})
         for k in ("temperature", "top_p", "top_k", "min_p", "repeat_penalty", "presence_penalty", "seed"):
             if k in s and k not in body:
                 body[k] = s[k]
@@ -517,6 +541,28 @@ class App:
                     not any(isinstance(m, dict) and m.get("role") in ("system", "developer") for m in body["messages"]):
                 body["messages"] = [{"role": "system", "content": s["system"]}] + body["messages"]
         return body
+
+
+# OCR models read a page and want their own words for it: given only a picture, they get these.
+OCR_ASK = {
+    "deepseekocr": "Free OCR.", "deepseekocr2": "Free OCR.",
+    "paddleocr": "OCR:", "dots_ocr": "Extract the text content from this image.",
+    "hunyuanvl": "Extract the text in the image.", "glm": "Text Recognition:",
+    "minicpm_ocr_1_0": "OCR", "lightonocr": "", "ocr": "Read all the text in the image.", "nanonets": "Extract the text from the above document as if you were reading it naturally.",
+}
+
+
+def image_only(body):
+    """The last user message carries a picture and no words."""
+    msgs = body.get("messages")
+    if not isinstance(msgs, list) or not msgs or not isinstance(msgs[-1], dict) or msgs[-1].get("role") != "user":
+        return None
+    c = msgs[-1].get("content")
+    if not isinstance(c, list):
+        return None
+    pic = any(isinstance(x, dict) and x.get("type") in ("image_url", "image", "input_image") for x in c)
+    words = any(isinstance(x, dict) and x.get("type") in ("text", "input_text") and (x.get("text") or "").strip() for x in c)
+    return c if pic and not words else None
 
 
 def image_defaults(s, path, body):

@@ -10,7 +10,7 @@ import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import core, hf
+from . import core, hf, pdf
 
 UI = os.path.join(os.path.dirname(__file__), "ui")
 HOP = {"connection", "keep-alive", "transfer-encoding", "content-length", "host"}
@@ -195,6 +195,8 @@ def make_handler(app: core.App, on_exit=None, on_active=None):
             if a == "downloads" and method == "DELETE":
                 app.downloads.cancel(q["id"])
                 return self.send({"ok": True})
+            if a == "pdf" and method == "POST":           # a PDF's pages as pictures
+                return self.send(pdf.data_urls(self.body()))
             if a == "downloads" and len(parts) == 2 and parts[1] in ("pause", "resume"):
                 getattr(app.downloads, parts[1])(q["id"])
                 return self.send({"ok": True})

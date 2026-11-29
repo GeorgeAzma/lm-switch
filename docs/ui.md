@@ -50,7 +50,7 @@ It follows the model kind (from the GGUF: `decision.type` → decide, `pooling_t
 
 - **Chat.** The conversation is a tree. Edit a prompt in place (Enter sends it as a new version) or retry an
   answer, and `‹ n/m ›` steps between versions. ↑ at the start of the composer recalls earlier prompts.
-  Drop, paste or attach images, audio, video and text files; audio becomes 16 kHz WAV in the browser.
+  Drop, paste or attach images, audio, video and text files; audio becomes 16 kHz WAV in the browser. A PDF becomes its pages as pictures (one chip); an OCR model reads them one page at a time, with a rule between pages.
   The mic records a clip into the message; the voice button holds a live conversation over `/v1/realtime`
   (a pause ends your turn, talking over the answer stops it). Answers can be read aloud with `/v1/audio/speech`.
   Buttons appear only when the model can use them (capabilities come from the projector header, then

@@ -69,11 +69,14 @@ function versions(node) {
 
 function filesEl(files) {
   if (!files?.length) return null;
-  return h("div", { cls: "files" }, files.map(f => f.kind === "image" ? h("img", { src: f.url, title: f.name })
+  return h("div", { cls: "files" }, files.flatMap(f => f.kind === "pdf" ? pdfEl(f) : f.kind === "image" ? h("img", { src: f.url, title: f.name })
     : f.kind === "audio" ? h("audio", { src: f.url, controls: true })
     : f.kind === "video" ? h("video", { src: f.url, controls: true })
     : h("span", { cls: "chip" }, f.name)));
 }
+// a PDF shows its first pages; the rest are counted
+const pdfEl = f => [...(f.pages || []).slice(0, 4).map((u, i) => h("img", { src: u, title: `${f.name}, page ${i + 1}` })),
+  f.pages?.length > 4 ? h("span", { cls: "chip" }, `+${f.pages.length - 4} pages`) : null];
 
 function msgEl(node) {
   const el = h("div", { cls: "msg " + (node.role === "user" ? "user" : "bot") });
@@ -132,7 +135,7 @@ function editMsg(el, m) {
   const files = [...(m.files || [])], chips = h("div", { cls: "chips echips" });
   const keep = e => e.preventDefault();                     // pressing a chip button keeps the edit open
   const drawChips = () => chips.replaceChildren(...files.map((f, i) => h("span", { cls: "chip", title: f.name },
-    f.kind === "image" ? h("img", { src: f.url }) : null,
+    f.kind === "image" || f.pages?.length ? h("img", { src: f.url || f.pages[0] }) : null,
     f.kind === "audio" ? h("button", { title: "Play", onpointerdown: keep, onclick: () => new Audio(f.url).play() }, icon("speak")) : null,
     h("span", {}, f.name), h("button", { title: "Remove", onpointerdown: keep, onclick: () => { files.splice(i, 1); drawChips(); } }, icon("x")))),
     !modelCaps().includes("audio") ? null : h("button", { cls: "chip rec-btn" + (rec ? " rec" : ""), title: rec ? "Stop" : "Record", onpointerdown: keep,
@@ -176,7 +179,8 @@ function apiContent(m) {
   const files = m.files || [];
   if (!files.length) return m.content;
   const text = [m.content, ...files.filter(f => f.kind === "text").map(f => `${f.name}:\n\`\`\`\n${f.text}\n\`\`\``)].filter(Boolean).join("\n\n");
-  const parts = files.map(f => f.kind === "image" ? { type: "image_url", image_url: { url: f.url } }
+  const parts = files.flatMap(f => f.kind === "pdf" ? f.pages.map(url => ({ type: "image_url", image_url: { url } }))
+    : f.kind === "image" ? { type: "image_url", image_url: { url: f.url } }
     : f.kind === "audio" ? { type: "input_audio", input_audio: { data: f.url, format: "wav" } }
     : f.kind === "video" ? { type: "input_video", input_video: { data: f.url } } : null).filter(Boolean);
   return text ? [...parts, { type: "text", text }] : parts;
@@ -191,8 +195,29 @@ async function generate(m) {
   streaming = new AbortController(); sendIcon();
   let tFirst = 0, n = 0, tm = null;
   try {
+    const ask = hist.at(-1), files = ask?.files || [];
+    await Promise.all(files.map(f => f.ready));
+    // an OCR model reads a PDF one page at a time: each page alone is what it was made for, and the context stays small
+    const pdf = files.find(f => f.kind === "pdf");
+    if (pdf && pdf.pages.length > 1 && MODELS.find(x => x.id === model)?.ocr) {
+      for (let i = 0; i < pdf.pages.length; i++) {
+        if (i) m.content += "\n\n---\n\n";
+        tm = await stream({ ...ask, files: [{ kind: "image", url: pdf.pages[i] }] });
+      }
+    } else tm = await stream(...hist);
+    if (m.reasoning && !m.thinkMs) m.thinkMs = performance.now() - tFirst;
+    if (tm) [m.meta, m.metaTip] = stats(tm);
+    else if (tFirst) m.meta = [`${Math.round(n / ((performance.now() - tFirst) / 1000))} tok/s`];
+  } catch (err) {
+    if (err.name !== "AbortError") m.error = err.message;
+  }
+  m.pending = false; streaming = null; paint(el, m); save(); sendIcon();
+  refresh(true);
+
+  async function stream(...msgs) {
+    let tm = null;
     const r = await fetch("/v1/chat/completions", { method: "POST", signal: streaming.signal, headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, stream: true, messages: hist.map(x => ({ role: x.role, content: x.role === "user" ? apiContent(x) : x.content })) }) });
+      body: JSON.stringify({ model, stream: true, messages: msgs.map(x => ({ role: x.role, content: x.role === "user" ? apiContent(x) : x.content })) }) });
     if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error?.message || j.error || r.statusText); }
     const rd = r.body.getReader(), dec = new TextDecoder();
     let buf = "", frame = 0;
@@ -212,14 +237,8 @@ async function generate(m) {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => { const near = $("#msgs").scrollHeight - $("#msgs").scrollTop - $("#msgs").clientHeight < 80; paint(el, m); if (near) scrollEnd(); });
     }
-    if (m.reasoning && !m.thinkMs) m.thinkMs = performance.now() - tFirst;
-    if (tm) [m.meta, m.metaTip] = stats(tm);
-    else if (tFirst) m.meta = [`${Math.round(n / ((performance.now() - tFirst) / 1000))} tok/s`];
-  } catch (err) {
-    if (err.name !== "AbortError") m.error = err.message;
+    return tm;
   }
-  m.pending = false; streaming = null; paint(el, m); save(); sendIcon();
-  refresh(true);
 }
 
 // quiet pills: how fast it answered, how fast it read the prompt, how much the drafter got right
@@ -296,16 +315,28 @@ async function attach(fileList) {
       if (t.startsWith("image/")) pending.push({ kind: "image", name: f.name, url: await blobUrl(f) });
       else if (t.startsWith("audio/")) pending.push({ kind: "audio", name: f.name, url: await toWav(f) });
       else if (t.startsWith("video/")) pending.push({ kind: "video", name: f.name, url: await blobUrl(f) });
+      else if (t === "application/pdf" || /\.pdf$/i.test(f.name)) attachPdf(f);
       else if (t.startsWith("text/") || TEXT_EXT.test(f.name) || t === "application/json") pending.push({ kind: "text", name: f.name, text: await f.text() });
       else toast(`Can't read ${f.name}`);
     } catch (e) { fail(e); }
   }
   renderChips();
 }
+// a PDF becomes its pages as pictures; sending waits for them
+function attachPdf(f) {
+  const chip = { kind: "pdf", name: f.name, pages: [] };
+  Object.defineProperty(chip, "ready", { value: fetch("/api/pdf", { method: "POST", body: f }).then(async r => {
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    chip.pages = j.pages; renderChips();
+  }).catch(e => { fail(e); pending = pending.filter(x => x !== chip); renderChips(); }) });
+  pending.push(chip);
+}
 function renderChips() {
-  const caps = modelCaps(), wont = f => f.kind !== "text" && !caps.includes(f.kind);
+  const caps = modelCaps(), wont = f => f.kind !== "text" && !caps.includes(f.kind === "pdf" ? "image" : f.kind);
   $("#chips").replaceChildren(...pending.map((f, i) => h("span", { cls: "chip" + (wont(f) ? " wont" : ""), title: wont(f) ? `This model can't take ${f.kind}` : f.name },
-    f.kind === "image" ? h("img", { src: f.url }) : null, h("span", {}, f.name),
+    f.kind === "image" || f.pages?.length ? h("img", { src: f.url || f.pages[0] }) : f.kind === "pdf" ? h("span", { cls: "bar busy" }) : null,
+    h("span", {}, f.pages?.length > 1 ? `${f.name}, ${f.pages.length} pages` : f.name),
     h("button", { onclick: () => { pending.splice(i, 1); renderChips(); } }, icon("x")))));
   renderTools();
 }

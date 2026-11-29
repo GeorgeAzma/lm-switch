@@ -149,7 +149,9 @@ class Fork:
             shell = False
         log.write(f"\n$ {cmd if shell else subprocess.list2cmdline(cmd)}\n")
         log.flush()
-        p = subprocess.run(cmd, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, shell=shell, creationflags=NOWIN)
+        # builds are background work: at idle priority a model load you wait on is never starved by thirty compilers
+        p = subprocess.run(cmd, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, shell=shell,
+                           creationflags=NOWIN | getattr(subprocess, "IDLE_PRIORITY_CLASS", 0))
         if p.returncode:
             raise RuntimeError(f"command failed ({p.returncode}); see build log")
 

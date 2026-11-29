@@ -203,9 +203,9 @@ const TASKS = { dialogue: ["Talks", "Holds a spoken conversation, listening whil
   recognition: ["Transcribes", "Writes down what was said"], detection: ["Hears speech", "Finds where someone speaks"],
   diarization: ["Speakers", "Tells who speaks when"], enhancement: ["Cleans audio", "Removes noise from recordings"],
   image: ["Draws", "Makes pictures from words"], video: ["Video", "Makes short videos from words"] };
-const badges = ({ moe, vision, mtp, draft, id, params, active, task }) => [!!params && h("span", { cls: "badge" }, bn(params)),
+const badges = ({ moe, vision, mtp, draft, id, params, active, task, ocr }) => [!!params && h("span", { cls: "badge" }, bn(params)),
   !!TASKS[task] && h("span", { cls: "badge", "data-tip": TASKS[task][1] }, TASKS[task][0]),
-  !!moe && h("span", { cls: "badge", "data-tip": active ? `Only ${bn(active)} of it works on each word, so it runs fast for its size` : "Only a few experts work on each word, so it runs fast for its size" }, "MoE"), !!draft && h("span", { cls: "badge", "data-tip": "A small drafter guesses ahead and the model checks it, for faster answers" }, "DSpark"),!!vision && h("span", { cls: "badge", "data-tip": "Sees pictures" }, "Vision"),
+  !!moe && h("span", { cls: "badge", "data-tip": active ? `Only ${bn(active)} of it works on each word, so it runs fast for its size` : "Only a few experts work on each word, so it runs fast for its size" }, "MoE"), !!draft && h("span", { cls: "badge", "data-tip": "A small drafter guesses ahead and the model checks it, for faster answers" }, "DSpark"),ocr ? h("span", { cls: "badge", "data-tip": "Writes out the text of a picture or PDF sent alone" }, "OCR") : !!vision && h("span", { cls: "badge", "data-tip": "Sees pictures" }, "Vision"),
   !!mtp && h("span", { cls: "badge", "data-tip": "Drafts ahead with its own head, for faster answers" }, "MTP")];
 
 // a download is a pill that fills with light as it arrives, like a slider filling to its value
@@ -234,7 +234,7 @@ function modelRow(m) {
     h("div", { cls: "top" },
       h("span", { cls: "name", title: m.shape ? [m.id, m.shape.arch, size(m.shape.total_bytes)].join(" · ") : null, }, shown(m.id))),
     h("div", { cls: "sub" },
-      badges({ task: m.shape?.task, params: m.shape?.params, active: m.shape?.active_params, moe: m.shape?.moe, vision: m.caps?.includes("image"), mtp: m.shape?.mtp && !m.drafter, draft: m.drafter, id: m.id }),
+      badges({ task: m.shape?.task, params: m.shape?.params, active: m.shape?.active_params, moe: m.shape?.moe, vision: m.caps?.includes("image"), mtp: m.shape?.mtp && !m.drafter, draft: m.drafter, id: m.id, ocr: m.ocr }),
       eng),
     m.error ? h("div", { cls: "err" }, m.error) : p && fitBar({
       fixed: p.fixed, per: p.per_token, ctx: p.ctx, auto: !s.ctx, max: m.shape.n_ctx_train, loading,
@@ -394,7 +394,7 @@ function showRepo(repo, body, models, proj, info) {
         g === best && h("span", { cls: "dot", title: "Best fit" }),
         h("span", { cls: "name", title: g.name, onclick: () => have ? choose(MODELS.find(m => m.id === g.name)) : download(repo, g, info) },
           shown(g.name.slice(prefix.length) || g.name)),
-        badges({ moe: info?.shape?.moe, vision: proj.length, mtp: MTP.test(g.name), draft: pickDraft(repoGroups[repo]), id: g.name }),
+        badges({ moe: info?.shape?.moe, vision: proj.length, mtp: MTP.test(g.name), draft: pickDraft(repoGroups[repo]), id: g.name, ocr: proj.length && /ocr/i.test(repo + g.name) }),
         h("span", { cls: "badge" + (have ? " have" : "") }, have ? "Downloaded" : size(g.size))),
       !g.projector && pl && fitBar({ fixed, per: pl.per_token, ctx: autoCtx(fixed) }));
   };
