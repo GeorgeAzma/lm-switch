@@ -74,7 +74,7 @@ def make_handler(app: core.App, on_exit=None, on_active=None):
             u = urllib.parse.urlparse(self.path)
             path, q = u.path, dict(urllib.parse.parse_qsl(u.query))
             try:
-                if path.startswith("/v1/") or path == "/v1":
+                if path.startswith(("/v1/", "/sdcpp/v1/")) or path == "/v1":    # sdcpp: stable-diffusion.cpp's own (video, progress)
                     return self.proxy(method, path, u.query)
                 if path.startswith("/api/"):
                     return self.api(method, path[5:].split("/"), q)
@@ -177,9 +177,16 @@ def make_handler(app: core.App, on_exit=None, on_active=None):
                     g = next(g for g in groups if g["name"] == name or not name and not g["projector"])
                     if parts[1] == "inspect":
                         return self.send(app.inspect_remote(repo, g))
-                    jid = app.downloads.start(repo, g["files"], g["sizes"])
+                    try:
+                        info = app.inspect_remote(repo, g) if not g["projector"] else {}
+                    except Exception:  # noqa: BLE001
+                        info = {}
+                    fam = info.get("shape", {}).get("family")
+                    # a diffusion model brings the encoders and VAE it lacks in the same download
+                    jid = app.fetch_parts(fam, repo, g["files"], g["sizes"]) if fam else \
+                        app.downloads.start(repo, g["files"], g["sizes"])
                     try:                      # the model needs an engine we lack: build it meanwhile
-                        sug = app.inspect_remote(repo, g).get("suggest_fork") if not g["projector"] else None
+                        sug = info.get("suggest_fork")
                         if sug and sug["name"] not in app.forks:
                             app.add_fork(sug["name"], sug["url"])
                     except Exception:  # noqa: BLE001

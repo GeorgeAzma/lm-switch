@@ -25,11 +25,14 @@ SCAN = 3                     # bump when _scan learns something new; built forks
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def default_cmake_args():
+def default_cmake_args(kind="llama"):
+    cuda = shutil.which("nvcc") or os.environ.get("CUDA_PATH")
+    if kind == "diffusion":                  # stable-diffusion.cpp: its own option names
+        return ["-DCMAKE_BUILD_TYPE=Release"] + (["-DSD_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=native"] if cuda else [])
     # no embedded web page: lm-switch is the UI, and shallow fork clones fetch a mismatched one
     args = ["-DCMAKE_BUILD_TYPE=Release", "-DLLAMA_CURL=OFF", "-DBUILD_SHARED_LIBS=OFF",
             "-DLLAMA_USE_PREBUILT_UI=OFF", "-DLLAMA_BUILD_UI=OFF"]
-    if shutil.which("nvcc") or os.environ.get("CUDA_PATH"):
+    if cuda:
         # every K/V cache pair gets a flash-attention kernel: without it a mixed pair (K q8_0, V q4_0)
         # leaves the fast path and reads prompts and writes far slower
         args += ["-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=native", "-DGGML_CUDA_FA_ALL_QUANTS=ON"]
@@ -165,14 +168,17 @@ class Fork:
                 self._run(log, ["git", "checkout", "-q", "--force", "FETCH_HEAD"], self.src)
                 if os.path.exists(os.path.join(self.src, ".gitmodules")):     # speech.cpp keeps its ggml there
                     self._run(log, ["git", "submodule", "update", "--init", "--depth", "1", "--recursive"], self.src)
-                # what kind of engine: llama.cpp and its forks serve text models, speech.cpp speech models
-                kind = "speech" if os.path.exists(os.path.join(self.src, "include", "speech.h")) else "llama"
-                targets, main = (["speech-cli"], "speech") if kind == "speech" else (["llama-server", "llama-quantize"], "llama-server")
+                # what kind of engine: llama.cpp and its forks serve text models, speech.cpp speech models,
+                # stable-diffusion.cpp pictures and video
+                has = lambda *p: os.path.exists(os.path.join(self.src, *p))
+                kind = "speech" if has("include", "speech.h") else "diffusion" if has("include", "stable-diffusion.h") else "llama"
+                targets, main = {"speech": (["speech-cli"], "speech"), "diffusion": (["sd-server"], "sd-server")}.get(
+                    kind, (["llama-server", "llama-quantize"], "llama-server"))
                 commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=self.src,
                                         capture_output=True, text=True, creationflags=NOWIN).stdout.strip()
 
                 self.step = "configuring"
-                args = self.cfg.get("cmake_args") or default_cmake_args()
+                args = self.cfg.get("cmake_args") or default_cmake_args(kind)
                 gen = ["-G", "Ninja"] if shutil.which("ninja") else []
                 self._run(log, ["cmake", "-S", self.src, "-B", self.build, *gen, *args], msvc=True)
                 self.step = "compiling"

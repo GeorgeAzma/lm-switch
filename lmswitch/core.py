@@ -18,7 +18,7 @@ MAINLINE = {"url": "https://github.com/ggml-org/llama.cpp", "ref": "master"}
 LOAD_KEYS = ("vision_q", "fork", "ctx", "args", "ngl", "n_cpu_moe", "kv", "kv_v", "kv_gpu", "fa", "batch", "ubatch",
              "threads", "mmap", "mlock", "mtp", "mtp_n_max", "vision", "draft")
 REQUEST_KEYS = ("temperature", "top_p", "top_k", "min_p", "repeat_penalty", "presence_penalty",
-                "max_tokens", "seed", "system", "thinking", "thinking_budget")
+                "max_tokens", "seed", "system", "thinking", "thinking_budget", "width", "height", "steps", "cfg")
 
 
 class App:
@@ -114,13 +114,14 @@ class App:
     def pick_fork(self, shape, override=None):
         """The first built fork (in list order, mainline first) whose source knows this architecture
         and every tensor type in the file. Returns (fork|None, explanation)."""
-        if shape.get("kind") == "speech":              # a speech.cpp file: any built speech.cpp runs it
-            f = next((f for f in self.forks.values() if f.ready and f.kind == "speech"), None)
+        kind = shape.get("kind")
+        if kind in ("speech", "diffusion"):            # its own engine: any built one runs it
+            f = next((f for f in self.forks.values() if f.ready and f.kind == kind), None)
             if f:
                 return f, "auto"
             building = [f.name for f in self.forks.values() if f.status == "working"]
             return None, (f"waiting for {', '.join(building)} to finish building" if building
-                          else "runs on speech.cpp, which isn't added yet")
+                          else f"runs on {'speech.cpp' if kind == 'speech' else 'stable-diffusion.cpp'}, which isn't added yet")
         if override:
             f = self.forks.get(override)
             if not f or not f.ready:
@@ -267,7 +268,9 @@ class App:
         """{id: model} for every complete GGUF in the model dirs."""
         found = {}
         for root in self.cfg["model_dirs"]:
-            for d, _, names in os.walk(root):
+            for d, subdirs, names in os.walk(root):
+                if ".parts" in subdirs:               # a diffusion model's encoders and VAE: shown with it
+                    subdirs.remove(".parts")
                 ggufs = sorted(n for n in names if n.lower().endswith(".gguf"))
                 proj = [n for n in ggufs if gguf.is_projector(n)]
                 draft = gguf.pick_drafter([n for n in ggufs if gguf.is_drafter(n)])
@@ -294,6 +297,13 @@ class App:
         except Exception as e:  # noqa: BLE001
             return {**m, "error": f"unreadable GGUF: {e}", "settings": s}
         shape = fit.describe(heads, sum(sz for _, sz in heads))
+        if shape["kind"] == "diffusion":
+            parts = self.parts(shape["family"])
+            shape["defaults"] = diffusion_defaults(shape["family"], os.path.basename(m["files"][0]))
+            info = self.evaluate(shape, s, hw, sum(p["size"] for p in parts))
+            info["caps"] = ["video"] if shape["video"] else ["image"]
+            return {**m, **self.with_suggestion(info, self.repo_of(m)), "settings": s, "repo": self.repo_of(m),
+                    "parts": parts, "projector_bytes": 0, "drafter_bytes": 0}
         proj = self.projector(m)
         extra = os.path.getsize(proj) if proj and s.get("vision", True) is not False else 0
         dr = int(os.path.getsize(m["drafter"]) * 1.3) if m.get("drafter") and s.get("draft") is not False else 0
@@ -316,6 +326,32 @@ class App:
                                  else int(os.path.getsize(m["projector"]) * 0.56)) if m["projector"] else 0,
                 "vision_q_state": self._q4_jobs.get(m["projector"]) if m["projector"] else None,
                 "drafter_bytes": os.path.getsize(m["drafter"]) if m.get("drafter") else 0}
+
+    def parts(self, family):
+        """A diffusion model's other files: [{flag, repo, path, file (None until downloaded), size}].
+        A copy downloaded on its own (models/<repo>/<path>) counts as well."""
+        out = []
+        for flag, repo, path in DIFFUSION_PARTS.get(family, []):
+            mine = os.path.join(self.cfg["model_dirs"][0], repo, path)
+            local = next((p for p in (mine, self.downloads.part_path(repo, path)) if os.path.exists(p)), None)
+            try:
+                size = os.path.getsize(local) if local else hf.size(repo, path)
+            except Exception:  # noqa: BLE001 - offline: the size shows once it's known
+                size = 0
+            out.append({"flag": flag, "repo": repo, "path": path, "file": local, "size": size})
+        return out
+
+    def fetch_parts(self, family, repo=None, paths=(), sizes=None):
+        """Download a diffusion model's missing parts, with its own files if given, as one job."""
+        missing = [{"repo": p["repo"], "path": p["path"], "size": p["size"]} for p in self.parts(family) if not p["file"]]
+        if not missing and not paths:
+            return None
+        if not paths:
+            jid = f"{missing[0]['repo']}/{missing[0]['path']}"
+            j = self.downloads.jobs.get(jid)
+            if j and j["status"] == "downloading":
+                return jid
+        return self.downloads.start(repo or missing[0]["repo"], list(paths), sizes or {}, parts=missing)
 
     def caps(self, m, shape, fork):
         """What the model takes and gives besides text. The running server's own report wins."""
@@ -345,6 +381,19 @@ class App:
         fork, why = self.pick_fork(shape, settings.get("fork"))
         if path:
             shape = {**shape, "probe": self.probe(path, fork, wait)}
+        if shape.get("kind") == "diffusion":
+            # stable-diffusion.cpp places its own weights (auto-fit): what doesn't fit waits in RAM and is
+            # streamed in per step. Weights are every file; the light part is the work buffer for one picture.
+            work = (3 << 30) if shape.get("video") else (3 << 29)
+            weights = shape["total_bytes"] + extra
+            need = weights + work + fit.GPU_OVERHEAD
+            over = max(0, need - hw["vram_free"])
+            p = {"ctx": 0, "auto_ctx": 0, "mode": "gpu" if not over else "partial", "ngl": 999, "n_cpu_moe": 0,
+                 "gpu_bytes": need - over, "vram_need": need, "fixed": need, "per_token": 0, "weights": weights,
+                 "kv_bytes": work, "cpu_bytes": over, "vram_free": hw["vram_free"], "ram_free": hw["ram"]["free"],
+                 "fits": not over, "kv": "f16"}
+            shape = {k: v for k, v in shape.items() if k != "types"}
+            return {"shape": shape, "plan": p, "fork": fork.name if fork else None, "fork_reason": why, "kv_types": None}
         if shape.get("kind") == "speech":
             # speech.cpp places its own weights; a dialogue holds ~0.4 GB more for a 15 minute call
             need = shape["total_bytes"] + extra + (450 << 20 if shape.get("task") == "dialogue" else 0) + fit.GPU_OVERHEAD
@@ -380,13 +429,15 @@ class App:
             self._remote[key] = hf.remote_header(repo, first)
         head = self._remote[key]
         shape = fit.describe([(head, group["sizes"][first])], group["size"])
-        return self.with_suggestion(self.evaluate(shape, {}, self.hardware()), repo)
+        extra = sum(p["size"] for p in self.parts(shape["family"])) if shape["kind"] == "diffusion" else 0
+        return self.with_suggestion(self.evaluate(shape, {}, self.hardware(), extra), repo)
 
     def with_suggestion(self, info, repo):
         """No engine can run it: offer the llama.cpp fork the model card links to."""
-        if not info.get("fork") and (repo or info["shape"].get("kind") == "speech"):
+        kind = info["shape"].get("kind")
+        if not info.get("fork") and (repo or kind in ("speech", "diffusion")):
             known = {f.cfg["url"].rstrip("/").lower().removesuffix(".git"): f for f in self.forks.values()}
-            links = [SPEECH_CPP] if info["shape"].get("kind") == "speech" else hf.fork_links(repo)
+            links = [SPEECH_CPP] if kind == "speech" else [SD_CPP] if kind == "diffusion" else hf.fork_links(repo)
             for u in links:
                 f = known.get(u.lower())
                 if f:                                   # we have it, it just isn't built yet
@@ -446,6 +497,8 @@ class App:
         s = self.cfg["models"].get(mid, {})
         if not s or not isinstance(body, dict):
             return body
+        if path.startswith(("/v1/images/", "/sdcpp/v1/")):
+            return image_defaults(s, path, body)
         anthropic = path.startswith("/v1/messages")
         for k in ("temperature", "top_p", "top_k", "min_p", "repeat_penalty", "presence_penalty", "seed"):
             if k in s and k not in body:
@@ -466,6 +519,37 @@ class App:
         return body
 
 
+def image_defaults(s, path, body):
+    """A picture request gets the model's size, steps, guidance and seed unless it sets them itself.
+    The OpenAI route takes stable-diffusion.cpp's own fields as JSON inside the prompt."""
+    if path.startswith("/sdcpp/"):                    # the native API: the fields themselves
+        if "width" in s and "width" not in body:
+            body["width"], body["height"] = s["width"], s.get("height", s["width"])
+        sp = body.setdefault("sample_params", {})
+        if "steps" in s:
+            sp.setdefault("sample_steps", s["steps"])
+        if "cfg" in s:
+            sp.setdefault("guidance", {}).setdefault("txt_cfg", s["cfg"])
+        if "seed" in s:
+            body.setdefault("seed", s["seed"])
+        return body
+    if ("width" in s or "height" in s) and "size" not in body:
+        body["size"] = f"{s.get('width', 1024)}x{s.get('height', 1024)}"
+    prompt = body.get("prompt")
+    if not isinstance(prompt, str) or "<sd_cpp_extra_args>" in prompt:
+        return body
+    extra = {}
+    if "steps" in s:
+        extra.setdefault("sample_params", {})["sample_steps"] = s["steps"]
+    if "cfg" in s:
+        extra.setdefault("sample_params", {})["guidance"] = {"txt_cfg": s["cfg"]}
+    if "seed" in s:
+        extra["seed"] = s["seed"]
+    if extra:
+        body["prompt"] = f"{prompt} <sd_cpp_extra_args>{json.dumps(extra)}</sd_cpp_extra_args>"
+    return body
+
+
 # A voice call (/v1/realtime) samples with the server's own defaults: no request carries them, so a model
 # that talks gets its sampling settings on the command line (and changing them restarts it).
 SAMPLING_FLAGS = {"temperature": "--temp", "top_p": "--top-p", "top_k": "--top-k", "min_p": "--min-p",
@@ -477,6 +561,34 @@ def voice_sampling(s):
 
 
 SPEECH_CPP = "https://github.com/nyosegawa/speech.cpp"
+SD_CPP = "https://github.com/leejet/stable-diffusion.cpp"
+
+# What a diffusion model needs besides its own weights, per family (stable-diffusion.cpp's docs/models):
+# (sd-server flag, repo, file). Text encoders at 4 bits, since the picture is the diffusion model's work;
+# every source is ungated, so a download never stops for a login.
+_AE = ("--vae", "Comfy-Org/z_image_turbo", "split_files/vae/ae.safetensors")
+_CLIP_L = ("--clip_l", "comfyanonymous/flux_text_encoders", "clip_l.safetensors")
+_T5 = ("--t5xxl", "city96/t5-v1_1-xxl-encoder-gguf", "t5-v1_1-xxl-encoder-Q4_K_M.gguf")
+_UMT5 = ("--t5xxl", "city96/umt5-xxl-encoder-gguf", "umt5-xxl-encoder-Q4_K_M.gguf")
+DIFFUSION_PARTS = {
+    "z_image": [_AE, ("--llm", "unsloth/Qwen3-4B-Instruct-2507-GGUF", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf")],
+    "flux": [_AE, _CLIP_L, _T5],
+    "qwen_image": [("--vae", "Comfy-Org/Qwen-Image_ComfyUI", "split_files/vae/qwen_image_vae.safetensors"),
+                   ("--llm", "unsloth/Qwen2.5-VL-7B-Instruct-GGUF", "Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf")],
+    "sd3": [_CLIP_L, ("--clip_g", "Comfy-Org/stable-diffusion-3.5-fp8", "text_encoders/clip_g.safetensors"), _T5,
+            ("--tae", "madebyollin/taesd3", "diffusion_pytorch_model.safetensors")],
+    "wan": [("--vae", "Comfy-Org/Wan_2.1_ComfyUI_repackaged", "split_files/vae/wan_2.1_vae.safetensors"), _UMT5],
+    "wan22_5b": [("--vae", "Comfy-Org/Wan_2.2_ComfyUI_Repackaged", "split_files/vae/wan2.2_vae.safetensors"), _UMT5],
+}
+
+
+def diffusion_defaults(family, filename):
+    """Steps, guidance and size the family's own recipe uses; distilled (turbo, schnell) models need few steps."""
+    fast = any(w in filename.lower() for w in ("turbo", "schnell", "lightning", "distill"))
+    steps, cfg = {"z_image": (9, 1) if fast else (20, 4), "flux": (4, 1) if fast else (20, 1), "qwen_image": (20, 2.5),
+                  "sd3": (20, 4.5)}.get(family, (20, 5))
+    w, h = (832, 480) if family.startswith("wan") else (1024, 1024)
+    return {"steps": steps, "cfg": cfg, "width": w, "height": h}
 
 
 def spec_on(v, plan, auto_key=None):
@@ -736,11 +848,29 @@ class Runner:
             free = fit.ram()["free"] + held
             if pinned + 3 * self.RAM_FLOOR > free:            # and room for everything else
                 raise RuntimeError(f"needs {pinned / 2**30:.1f} GB of RAM, {free / 2**30:.1f} GB is free")
+            kind = info["shape"].get("kind")
+            if kind == "diffusion":
+                missing = [p for p in info["parts"] if not p["file"]]
+                if missing:                              # its encoders and VAE come first
+                    self.app.fetch_parts(info["shape"]["family"])
+                    raise RuntimeError("downloading " + ", ".join(os.path.basename(p["path"]) for p in missing))
             self._stop()
             stopped = True
             port = _free_port()
-            speech = info["shape"].get("kind") == "speech"
-            if speech:                                   # speech.cpp: one command serves the file
+            speech = kind in ("speech", "diffusion")      # health at /v1/models
+            cwd = None
+            if kind == "diffusion":                      # stable-diffusion.cpp: the model and each of its parts
+                d = info["shape"]["defaults"]
+                args = [fork.info["server"], "--listen-ip", "127.0.0.1", "--listen-port", str(port),
+                        "--model-dir", m["dir"], "--diffusion-model", m["files"][0]]
+                for p in info["parts"]:
+                    args += [p["flag"], p["file"]]
+                # what API clients get when they don't say: the family's own recipe
+                args += ["--steps", str(d["steps"]), "--cfg-scale", str(d["cfg"]), "--sampling-method", "euler",
+                         "-W", str(d["width"]), "-H", str(d["height"])]
+                args += fork.cfg.get("server_args", []) + s.get("args", [])
+                cwd, vision = fork.dir, False            # its output/ and dgl/ folders stay out of the way
+            elif kind == "speech":                       # speech.cpp: one command serves the file
                 args = [fork.info["server"], "serve", m["files"][0], "--host", "127.0.0.1", "--port", str(port)]
                 if info["shape"].get("task") == "dialogue":
                     args += ["--max-seconds", "900"]     # a call holds memory for its whole length: 15 min, not 60
@@ -767,7 +897,7 @@ class Runner:
             log = open(self.log_path, "w", encoding="utf-8")
             log.write(subprocess.list2cmdline(args) + "\n\n")
             log.flush()
-            proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT,
+            proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, cwd=cwd,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
                                     # loading reads gigabytes and repacks weights; below normal keeps the desktop smooth
                                     | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))

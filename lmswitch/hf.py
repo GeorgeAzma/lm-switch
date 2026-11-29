@@ -90,6 +90,19 @@ def fork_links(repo):
     return sorted(counts, key=counts.get, reverse=True)
 
 
+_sizes = {}
+
+
+def size(repo, path):
+    """Bytes of one file in a repo (listed once per folder)."""
+    if (repo, path) not in _sizes:
+        d = os.path.dirname(path)
+        for f in _json(f"{HF}/api/models/{repo}/tree/main/{urllib.parse.quote(d)}" if d else f"{HF}/api/models/{repo}/tree/main"):
+            if f.get("type") == "file":
+                _sizes[(repo, f["path"])] = (f.get("lfs") or {}).get("size") or f.get("size", 0)
+    return _sizes.get((repo, path), 0)
+
+
 def url(repo, path):
     return f"{HF}/{repo}/resolve/main/{urllib.parse.quote(path)}"
 
@@ -102,7 +115,9 @@ def remote_header(repo, path):
 
 
 class Downloads:
-    """Background downloads into <models_dir>/<repo>/<path>, resumable via .part files."""
+    """Background downloads into <models_dir>/<repo>/<path>, resumable via .part files.
+    A job may bring parts from other repos (a diffusion model's VAE and text encoders): they go to
+    <models_dir>/.parts/<repo>/<path>, shared by every model that needs them, out of the library."""
 
     def __init__(self, models_dir, state_path):
         self.dir = models_dir
@@ -112,27 +127,36 @@ class Downloads:
         if os.path.exists(state_path):     # resume what was downloading when we last stopped
             with open(state_path) as f:
                 for j in json.load(f):
-                    self.start(j["repo"], j["paths"], j["sizes"], paused=j.get("paused", False))
+                    self.start(j["repo"], j["paths"], j["sizes"], paused=j.get("paused", False), parts=j.get("parts"))
 
     def _save(self):
-        live = [{"repo": j["repo"], "paths": j["paths"], "sizes": j["sizes"], "paused": j["status"] == "paused"}
+        live = [{"repo": j["repo"], "paths": j["paths"], "sizes": j["sizes"], "paused": j["status"] == "paused",
+                 "parts": j["parts"]}
                 for j in self.jobs.values() if j["status"] in ("downloading", "paused")]
         with open(self.state_path, "w") as f:
             json.dump(live, f)
 
-    def start(self, repo, paths, sizes, paused=False):
-        jid = f"{repo}/{paths[0]}"
+    def part_path(self, repo, path):
+        return os.path.join(self.dir, ".parts", repo, path)
+
+    def _items(self, j):
+        """(repo, path, size, destination) for every file of a job."""
+        return [(j["repo"], p, j["sizes"].get(p, 0), os.path.join(self.dir, j["repo"], p)) for p in j["paths"]] + \
+            [(x["repo"], x["path"], x["size"], self.part_path(x["repo"], x["path"])) for x in j["parts"]]
+
+    def start(self, repo, paths, sizes, paused=False, parts=None):
+        jid = f"{repo}/{paths[0]}" if paths else f"{parts[0]['repo']}/{parts[0]['path']}"
         with self.lock:
             if jid in self.jobs and self.jobs[jid]["status"] == "downloading":
                 return jid
-            done = 0                              # what's already on disk, so a paused pill shows it
-            for p in paths:
-                dest = os.path.join(self.dir, repo, p)
-                done += os.path.getsize(dest) if os.path.exists(dest) else \
-                    os.path.getsize(dest + ".part") if os.path.exists(dest + ".part") else 0
-            job = {"id": jid, "repo": repo, "paths": paths, "total": sum(sizes.get(p, 0) for p in paths),
-                   "done": done, "status": "paused" if paused else "downloading", "error": None, "speed": 0,
+            job = {"id": jid, "repo": repo, "paths": paths, "parts": list(parts or []),
+                   "status": "paused" if paused else "downloading", "error": None, "speed": 0,
                    "cancel": False, "sizes": {p: sizes.get(p, 0) for p in paths}}
+            items = self._items(job)
+            job["total"] = sum(x[2] for x in items)
+            # what's already on disk, so a paused pill shows it
+            job["done"] = sum(os.path.getsize(d) if os.path.exists(d) else
+                              os.path.getsize(d + ".part") if os.path.exists(d + ".part") else 0 for *_, d in items)
             self.jobs[jid] = job
             self._save()
         if not paused:
@@ -153,9 +177,9 @@ class Downloads:
             self._save()
 
     def _drop_parts(self, j):
-        for p in j["paths"]:
+        for *_, dest in self._items(j):
             try:
-                os.remove(os.path.join(self.dir, j["repo"], p) + ".part")
+                os.remove(dest + ".part")
             except OSError:
                 pass
 
@@ -167,7 +191,7 @@ class Downloads:
     def resume(self, jid):
         j = self.jobs.get(jid)
         if j and j["status"] in ("paused", "error"):
-            self.start(j["repo"], j["paths"], j["sizes"])
+            self.start(j["repo"], j["paths"], j["sizes"], parts=j["parts"])
 
     def public(self):
         return [{k: v for k, v in j.items() if k not in ("cancel", "sizes")} for j in self.jobs.values()]
@@ -183,17 +207,16 @@ class Downloads:
         try:
             base_done = 0
             t0, b0 = time.time(), 0
-            for p in job["paths"]:
-                dest = os.path.join(self.dir, job["repo"], p)
+            for repo, p, size, dest in self._items(job):
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
-                if os.path.exists(dest) and os.path.getsize(dest) == sizes.get(p):
-                    base_done += sizes[p]
+                if os.path.exists(dest) and os.path.getsize(dest) == size:
+                    base_done += size
                     job["done"] = base_done
                     continue
                 part = dest + ".part"
                 have = os.path.getsize(part) if os.path.exists(part) else 0
                 hdr = {"Range": f"bytes={have}-"} if have else {}
-                with _open(url(job["repo"], p), hdr) as r:
+                with _open(url(repo, p), hdr) as r:
                     if have and r.status != 206:
                         have = 0                        # server ignored Range: start over
                     with open(part, "ab" if have else "wb") as f:

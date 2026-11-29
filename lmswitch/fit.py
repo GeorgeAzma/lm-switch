@@ -73,10 +73,46 @@ def hardware():
 
 # ---------------------------------------------------------------- model shape
 
+def _prod(dims):
+    n = 1
+    for d in dims:
+        n *= d
+    return n
+
+
+def diffusion_family(header):
+    """The image/video family of a diffusion model's weights (stable-diffusion.cpp), from tensor names,
+    since most of these GGUFs carry no metadata. None for llama.cpp models."""
+    names = [t["name"].removeprefix("model.diffusion_model.") for t in header["tensors"]]
+    if not names or any(n.startswith("blk.") for n in names[:50]):
+        return None
+    has = lambda p: any(n.startswith(p) for n in names)
+    if has("cap_embedder.") and has("context_refiner."):
+        return "z_image"
+    if has("double_blocks.") and has("single_blocks.") and not has("distilled_guidance_layer.") \
+            and not has("double_stream_modulation"):
+        return "flux"
+    if has("txt_norm.") and has("img_in.") and has("transformer_blocks."):
+        return "qwen_image"
+    if has("joint_blocks."):
+        return "sd3"
+    if has("blocks.0.cross_attn."):
+        pe = next((t for t in header["tensors"] if t["name"].endswith("patch_embedding.weight")), None)
+        return "wan22_5b" if pe and 48 in pe["dims"] else "wan"
+    return None
+
+
 def describe(headers, total_size):
     """headers: [(gguf_header, file_size)] for the shards we have (maybe only the first).
     total_size: bytes of all shards. Returns the shape facts the planner needs."""
     meta = headers[0][0]["meta"]
+    fam = diffusion_family(headers[0][0])
+    if fam:                                   # stable-diffusion.cpp places its own weights
+        params = sum(_prod(t["dims"]) for h, _ in headers for t in h["tensors"])
+        return {"kind": "diffusion", "family": fam, "video": fam.startswith("wan"), "arch": fam,
+                "task": "video" if fam.startswith("wan") else "image",
+                "name": meta.get("general.name"), "n_ctx_train": 0, "total_bytes": total_size, "params": params,
+                "types": sorted({t["type"] for h, _ in headers for t in h["tensors"]})}
     arch = meta.get("general.architecture", "?")
     g = lambda k, d=None: meta.get(f"{arch}.{k}", d)
     n_layer = int(g("block_count", 0) or 0)
