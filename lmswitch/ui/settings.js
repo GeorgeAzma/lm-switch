@@ -100,7 +100,8 @@ function setRow(m, d) {
   price(v);
   const row = h("div", { cls: "set", "data-k": d.k, "data-tip": d.tip || null }, h("span", { cls: "lbl" }, d.label), cost, value);
   const save = nv => {
-    if (has ? nv === s[d.k] : nv == null) return;
+    const now = m.settings?.[d.k];                    // the live value: an earlier change may not be redrawn yet
+    if (now !== undefined ? nv === now : nv == null) return;
     setModel(m, { [d.k]: nv }, `${d.label} ${d.fmt(nv ?? def, m)}`);
   };
   row.addEventListener("contextmenu", e => { e.preventDefault(); if (has) save(null); });
@@ -142,7 +143,7 @@ function setRow(m, d) {
     const r = d.log ? Math.log(x / min) / Math.log(max / min) : (x - min) / (max - min);
     return d.zero ? (r * (1 - .06) + .06) : Math.max(0, Math.min(1, r));
   };
-  const fromT = (t, fine) => {
+  const fromT = (t, fine, exact) => {
     t = Math.max(0, Math.min(1, t));
     if (list) return list[Math.round(t * max)];
     if (d.top && t > .985) return null;
@@ -152,7 +153,7 @@ function setRow(m, d) {
     x = Math.round(x / d.step) * d.step;
     x = +Math.max(min, Math.min(max, x)).toFixed(4);
     // a detent at the default, so it is easy to come back to
-    if (!fine && def != null && Math.abs(toT(def) - t) < .025) x = def;
+    if (!fine && !exact && def != null && Math.abs(toT(def) - t) < .025) x = def;    // dragging only: steps stay even
     return x;
   };
   row.classList.add("num");
@@ -199,7 +200,7 @@ function setRow(m, d) {
     if (list) x = list[Math.max(0, Math.min(max, list.indexOf(v ?? def) + dir))];
     else {
       // step to the next value that differs, so snapping never swallows a turn
-      for (let k = 1; k < 200; k++) { x = fromT(t + dir * k * (fine ? .005 : .025), fine); if (x !== v) break; }
+      for (let k = 1; k < 200; k++) { x = fromT(t + dir * k * (fine ? .005 : .025), fine, true); if (x !== (v ?? def)) break; }
     }
     show(x);
     clearTimeout(wt); wt = setTimeout(() => { wt = 0; busy--; save(keep(v)); }, 600);

@@ -66,7 +66,7 @@ addEventListener("keydown", e => {
 });
 
 // ---------------------------------------------------------------- state
-let S = { hardware: null, runner: {}, forks: [], downloads: [] }, MODELS = [], sig = "", busy = 0;
+let S = { hardware: null, runner: {}, forks: [], downloads: [] }, MODELS = [], sig = "", busy = 0, modelsAsk = 0;
 let sel = localStorage.sel || "";
 // the model you talk to: the one you picked, else the loaded one, else the first
 const current = () => MODELS.some(m => m.id === sel) ? sel : S.runner.current?.model || MODELS[0]?.id || "";
@@ -76,7 +76,12 @@ async function refresh(force) {
   try { S = await api("/api/state"); } catch { $("#endpoint").textContent = "lm-switch is not running"; return; }
   const s = JSON.stringify([S.downloads.map(d => d.status), S.forks.map(f => [f.status, f.ready, f.step]),
     S.runner.current?.model, S.runner.loading, S.runner.error, Math.round(S.hardware.vram_free / 2 ** 28)]);
-  if (force || s !== sig) { sig = s; MODELS = await api("/api/models").catch(() => (sig = "", MODELS)); }
+  if (force || s !== sig) {
+    sig = s;
+    // answers can overtake each other: only the newest ask may replace the list
+    const n = ++modelsAsk, got = await api("/api/models").catch(() => (sig = "", null));
+    if (got && n === modelsAsk) MODELS = got;
+  }
   if (!busy) renderLib();
   $("#endpoint").textContent = S.api.replace("http://", "");
 }
@@ -257,6 +262,10 @@ function choose(m) {
 
 async function setModel(m, patch, msg) {
   const prev = {}; for (const k in patch) prev[k] = m.settings?.[k] ?? null;
+  // the change shows at once: the row and the next drag work from it, not from the last refresh
+  const next = { ...(m.settings || {}) };
+  for (const k in patch) if (patch[k] == null || patch[k] === "") delete next[k]; else next[k] = patch[k];
+  m.settings = next;
   await api(`/api/models/${enc(m.id)}`, patch).catch(fail);
   const undo = () => api(`/api/models/${enc(m.id)}`, prev);
   did(undo); toast(msg, undo); refresh(true);
