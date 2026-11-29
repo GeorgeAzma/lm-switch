@@ -6,7 +6,10 @@ Everything else (finding, downloading, engines, VRAM) only serves that, so it li
 One screen: what the model does fills the window, and a library rail lists models. The main area follows
 the model's kind: a chat for text models, a scene and questions for decision models, a map for embedding
 models, and for speech models (speech.cpp) a call (dialogue), a box to hear text said (synthesis) or a
-recorder that writes down what was said (recognition).
+recorder that writes down what was said (recognition). Picture and video models (stable-diffusion.cpp)
+get a prompt under their settings pills (width, height, steps, guidance, seed), and everything made stays
+below as a grid, newest first: a tile shows the picture forming while it samples, then the time it took.
+Click a picture to see it whole.
 
 - **Library rail.** Each row is a model and its *fit bar*. Click a row to chat with that model; it loads.
   The loaded model's row is lit.

@@ -359,3 +359,18 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
 .speech .lvl { width: 6px; height: 40px; border-radius: 3px; background: linear-gradient(to top, var(--accent) calc(var(--lvl, 0) * 100%), var(--pill) 0); }
 .said { max-height: 40vh; overflow: auto; color: var(--ink); }
 .said p { margin: 0 0 6px; }
+/* pictures: the settings, the words, then everything made, newest first */
+.images { overflow: auto; padding: 32px max(24px, calc(50% - 420px)); }
+.icol { display: flex; flex-direction: column; gap: 12px; }
+.isets { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0 6px; }
+.iprompt { flex: 1; min-width: 0; }
+.images .srow { align-items: stretch; }
+.images .sgo { height: auto; }
+.igrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin-top: 8px; }
+.icell { margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.icell figcaption { font-size: 12px; padding: 0 4px; }
+.itile { position: relative; overflow: hidden; border-radius: 10px; background: var(--pill); }
+.itile img, .itile video { display: block; width: 100%; height: 100%; object-fit: cover; cursor: zoom-in; }
+.itile.busy::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, var(--accent-soft), transparent); animation: sweep 1.2s linear infinite; }
+.itile.big { position: fixed; inset: 24px; z-index: 50; aspect-ratio: auto !important; background: var(--bg); box-shadow: 0 8px 40px #0006; }
+.itile.big img { object-fit: contain; cursor: zoom-out; }

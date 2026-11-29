@@ -201,7 +201,8 @@ const pickDraft = groups => { const d = (groups || []).filter(g => g.drafter); c
 const bn = n => n >= 1e9 ? `${(n / 1e9).toFixed(n < 1e10 ? 1 : 0).replace(/\.0$/, "")}B` : `${Math.round(n / 1e6)}M`;
 const TASKS = { dialogue: ["Talks", "Holds a spoken conversation, listening while it speaks"], synthesis: ["Speaks", "Says the text you give it"],
   recognition: ["Transcribes", "Writes down what was said"], detection: ["Hears speech", "Finds where someone speaks"],
-  diarization: ["Speakers", "Tells who speaks when"], enhancement: ["Cleans audio", "Removes noise from recordings"] };
+  diarization: ["Speakers", "Tells who speaks when"], enhancement: ["Cleans audio", "Removes noise from recordings"],
+  image: ["Draws", "Makes pictures from words"], video: ["Video", "Makes short videos from words"] };
 const badges = ({ moe, vision, mtp, draft, id, params, active, task }) => [!!params && h("span", { cls: "badge" }, bn(params)),
   !!TASKS[task] && h("span", { cls: "badge", "data-tip": TASKS[task][1] }, TASKS[task][0]),
   !!moe && h("span", { cls: "badge", "data-tip": active ? `Only ${bn(active)} of it works on each word, so it runs fast for its size` : "Only a few experts work on each word, so it runs fast for its size" }, "MoE"), !!draft && h("span", { cls: "badge", "data-tip": "A small drafter guesses ahead and the model checks it, for faster answers" }, "DSpark"),!!vision && h("span", { cls: "badge", "data-tip": "Sees pictures" }, "Vision"),

@@ -53,6 +53,12 @@ set them, so every client gets them. Images, audio and video go in the usual Ope
 `/v1/embeddings`, `/v1/rerank`, `/v1/audio/speech`, `/v1/systemone` and the `/v1/realtime` WebSocket
 pass through to the loaded model.
 
+Picture and video models (FLUX, Z-Image, Qwen-Image, SD3.5, Wan GGUFs) run on stable-diffusion.cpp's
+`sd-server`: `/v1/images/generations` (OpenAI) and `/sdcpp/v1/...` (its own API: `img_gen`, `vid_gen`,
+`jobs/{id}` with progress) pass through, and the model's size, steps, guidance and seed fill any request
+that leaves them out. Their text encoders and VAE come from other repos; lm-switch downloads them with the
+model into `models/.parts/<repo>/` (the table is `DIFFUSION_PARTS` in `core.py`).
+
 ## Layout
 
 ```

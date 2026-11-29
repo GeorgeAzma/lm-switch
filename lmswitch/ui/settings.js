@@ -17,6 +17,11 @@ const kOf = m => m.settings?.kv || m.plan?.kv || "f16";
 const p2 = x => 2 ** Math.round(Math.log2(x));     // snap to powers of two
 
 const SET = [
+  // pictures (stable-diffusion.cpp): defaults are the family's own recipe
+  { k: "width", core: true, g: "Pictures", label: "Width", words: "size resolution -W pixels", log: true, min: 256, max: 2048, step: 64, def: m => m.shape?.defaults?.width, fmt: int },
+  { k: "height", core: true, g: "Pictures", label: "Height", words: "size resolution -H pixels", log: true, min: 256, max: 2048, step: 64, def: m => m.shape?.defaults?.height, fmt: int },
+  { k: "steps", tip: "More steps add detail and take longer", core: true, g: "Pictures", label: "Steps", words: "sampling steps sample_steps iterations", log: true, min: 1, max: 100, step: 1, def: m => m.shape?.defaults?.steps, fmt: int },
+  { k: "cfg", tip: "Higher keeps closer to the prompt", core: true, g: "Pictures", label: "Guidance", words: "cfg scale cfg-scale classifier free guidance", min: 0, max: 12, step: .5, def: m => m.shape?.defaults?.cfg, fmt: v => (+v).toFixed(1) },
   { k: "system", core: true, g: "Answers", label: "System prompt", words: "instructions persona prompt", text: true, fmt: v => v || "none" },
   { k: "temperature", tip: "Higher gives more varied answers, lower more predictable ones", core: true, g: "Answers", label: "Temperature", words: "temp creativity randomness", min: 0, max: 2, step: .05, def: m => samp(m, "temp", .8), fmt: fixed2 },
   { k: "top_p", tip: "Picks only from the likeliest words that add up to this share", g: "Answers", label: "Top P", words: "nucleus sampling", min: 0, max: 1, step: .01, def: m => samp(m, "top_p", .95), fmt: v => v >= 1 ? "off" : fixed2(v) },
@@ -64,7 +69,9 @@ const SET = [
 const ubCost = m => ((["embed", "rerank"].includes(m.shape?.kind) ? 30 : 56) * (m.shape?.n_embd || 4096) + 2 * (m.plan?.ctx || 4096))
   * (m.shape?.mtp && m.settings?.mtp !== false ? 1.8 : 1);
 const embedB = m => ["embed", "rerank"].includes(m.shape?.kind) ? Math.min(m.plan?.ctx || 8192, 8192) : 0;
-const settingsFor = m => SET.filter(d => (d.g !== "Answers" || m.shape?.kind === "chat") && (!d.only || d.only(m)));
+const settingsFor = m => SET.filter(m.shape?.kind === "diffusion"
+  ? d => d.g === "Pictures" || d.k === "seed" || d.k === "args"
+  : d => d.g !== "Pictures" && (d.g !== "Answers" || m.shape?.kind === "chat") && (!d.only || d.only(m)));
 const val = (d, m) => typeof d === "function" ? d(m) : d;
 
 const moreOpen = JSON.parse(localStorage.setMore || "{}");
