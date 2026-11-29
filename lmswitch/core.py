@@ -114,6 +114,13 @@ class App:
     def pick_fork(self, shape, override=None):
         """The first built fork (in list order, mainline first) whose source knows this architecture
         and every tensor type in the file. Returns (fork|None, explanation)."""
+        if shape.get("kind") == "speech":              # a speech.cpp file: any built speech.cpp runs it
+            f = next((f for f in self.forks.values() if f.ready and f.kind == "speech"), None)
+            if f:
+                return f, "auto"
+            building = [f.name for f in self.forks.values() if f.status == "working"]
+            return None, (f"waiting for {', '.join(building)} to finish building" if building
+                          else "runs on speech.cpp, which isn't added yet")
         if override:
             f = self.forks.get(override)
             if not f or not f.ready:
@@ -312,6 +319,8 @@ class App:
 
     def caps(self, m, shape, fork):
         """What the model takes and gives besides text. The running server's own report wins."""
+        if shape.get("kind") == "speech":
+            return {"dialogue": ["dialogue"], "synthesis": ["tts"], "recognition": ["asr"]}.get(shape.get("task"), [])
         live = self.runner.live_caps.get(m["id"])
         if live and live[0] == m["projector"]:    # what it reported, unless a projector came or went since
             return live[1]
@@ -336,6 +345,14 @@ class App:
         fork, why = self.pick_fork(shape, settings.get("fork"))
         if path:
             shape = {**shape, "probe": self.probe(path, fork, wait)}
+        if shape.get("kind") == "speech":
+            # speech.cpp places its own weights; a dialogue holds ~0.4 GB more for a 15 minute call
+            need = shape["total_bytes"] + extra + (450 << 20 if shape.get("task") == "dialogue" else 0) + fit.GPU_OVERHEAD
+            p = {"ctx": 0, "auto_ctx": 0, "mode": "gpu", "ngl": 999, "n_cpu_moe": 0, "gpu_bytes": need, "vram_need": need,
+                 "fixed": need, "per_token": 0, "weights": shape["total_bytes"], "kv_bytes": 0, "cpu_bytes": 0,
+                 "vram_free": hw["vram_free"], "ram_free": hw["ram"]["free"], "fits": need <= hw["vram_free"], "kv": "f16"}
+            shape = {k: v for k, v in shape.items() if k not in ("layer_bytes", "expert_bytes", "types")}
+            return {"shape": shape, "plan": p, "fork": fork.name if fork else None, "fork_reason": why, "kv_types": None}
         moe_ok = not fork or fork.has_flag("--n-cpu-moe")
         auto = fit.auto_ctx(shape, hw, extra, settings)
         gpu = lambda s, a: fit.plan(shape, settings.get("ctx") or a, hw, extra, moe_offload=moe_ok, s=s)["mode"] == "gpu"
@@ -367,9 +384,10 @@ class App:
 
     def with_suggestion(self, info, repo):
         """No engine can run it: offer the llama.cpp fork the model card links to."""
-        if not info.get("fork") and repo:
+        if not info.get("fork") and (repo or info["shape"].get("kind") == "speech"):
             known = {f.cfg["url"].rstrip("/").lower().removesuffix(".git"): f for f in self.forks.values()}
-            for u in hf.fork_links(repo):
+            links = [SPEECH_CPP] if info["shape"].get("kind") == "speech" else hf.fork_links(repo)
+            for u in links:
                 f = known.get(u.lower())
                 if f:                                   # we have it, it just isn't built yet
                     info["pending_fork"] = {"name": f.name, "status": f.status, "progress": f.progress()}
@@ -456,6 +474,9 @@ SAMPLING_FLAGS = {"temperature": "--temp", "top_p": "--top-p", "top_k": "--top-k
 
 def voice_sampling(s):
     return [a for k, f in SAMPLING_FLAGS.items() if k in s for a in (f, str(s[k]))]
+
+
+SPEECH_CPP = "https://github.com/nyosegawa/speech.cpp"
 
 
 def spec_on(v, plan, auto_key=None):
@@ -691,10 +712,13 @@ class Runner:
         # plan before stopping: free VRAM already counts back what the running server holds,
         # so there's no waiting for the driver to report it freed
         self.loading, self.error = mid, None
+        prev = self.current and self.current["model"]
+        stopped = False
         try:
             m = self.app.scan()[mid]
             info = self.app.model_info(m, self.app.hardware(fresh=True), wait=True)
-            self._stop()
+            # everything that can refuse the load is checked first, so a model that can't load
+            # never costs you the one that is running
             if "error" in info:
                 raise RuntimeError(info["error"])
             fork = self.app.forks.get(info["fork"])
@@ -708,26 +732,37 @@ class Runner:
             # weights copied into RAM can't be dropped when it runs short (no mmap, or locked): they must fit
             pinned = (plan.get("cpu_bytes") or 0) if s.get("mmap") is False or s.get("mlock") else \
                 (plan.get("kv_bytes") or 0) if s.get("kv_gpu") is False else 0
-            free = fit.ram()["free"]
+            held = (self.current["plan"].get("cpu_bytes") or 0) if self.current else 0   # freed by the stop below
+            free = fit.ram()["free"] + held
             if pinned + 3 * self.RAM_FLOOR > free:            # and room for everything else
                 raise RuntimeError(f"needs {pinned / 2**30:.1f} GB of RAM, {free / 2**30:.1f} GB is free")
+            self._stop()
+            stopped = True
             port = _free_port()
-            args = [fork.info["server"], "-m", m["files"][0], "--host", "127.0.0.1", "--port", str(port),
-                    "-c", str(plan["ctx"]), "-ngl", str(plan["ngl"]), "--alias", mid]
-            if plan["n_cpu_moe"]:
-                args += ["--n-cpu-moe", str(plan["n_cpu_moe"])]
-            vision = self.vision(mid)
-            if vision and fork.has_flag("--mmproj"):
-                args += ["--mmproj", self.app.projector(m)]
-            # a drafter trained for this model guesses a few tokens ahead and the model checks them all at once:
-            # faster answers, the same output. It takes the place of a built-in MTP head.
-            draft = m.get("drafter") and spec_on(s.get("draft"), plan, "draft_enabled") and fork.has_flag("-md")
-            if draft:
-                args += ["-md", m["drafter"], "-ngld", "999", "--spec-draft-n-max", "3"]
-            args += self.default_args(fork, info["shape"], plan, {**s, "mtp": False} if draft else s)
-            if "voice" in (info.get("caps") or []) and self.vision(mid):
-                args += voice_sampling(s)
-            args += fork.cfg.get("server_args", []) + s.get("args", [])
+            speech = info["shape"].get("kind") == "speech"
+            if speech:                                   # speech.cpp: one command serves the file
+                args = [fork.info["server"], "serve", m["files"][0], "--host", "127.0.0.1", "--port", str(port)]
+                if info["shape"].get("task") == "dialogue":
+                    args += ["--max-seconds", "900"]     # a call holds memory for its whole length: 15 min, not 60
+                args += fork.cfg.get("server_args", []) + s.get("args", [])
+                vision = False
+            else:
+                args = [fork.info["server"], "-m", m["files"][0], "--host", "127.0.0.1", "--port", str(port),
+                        "-c", str(plan["ctx"]), "-ngl", str(plan["ngl"]), "--alias", mid]
+                if plan["n_cpu_moe"]:
+                    args += ["--n-cpu-moe", str(plan["n_cpu_moe"])]
+                vision = self.vision(mid)
+                if vision and fork.has_flag("--mmproj"):
+                    args += ["--mmproj", self.app.projector(m)]
+                # a drafter trained for this model guesses a few tokens ahead and the model checks them all at once:
+                # faster answers, the same output. It takes the place of a built-in MTP head.
+                draft = m.get("drafter") and spec_on(s.get("draft"), plan, "draft_enabled") and fork.has_flag("-md")
+                if draft:
+                    args += ["-md", m["drafter"], "-ngld", "999", "--spec-draft-n-max", str(s.get("mtp_n_max", 3))]
+                args += self.default_args(fork, info["shape"], plan, {**s, "mtp": False} if draft else s)
+                if "voice" in (info.get("caps") or []) and self.vision(mid):
+                    args += voice_sampling(s)
+                args += fork.cfg.get("server_args", []) + s.get("args", [])
 
             log = open(self.log_path, "w", encoding="utf-8")
             log.write(subprocess.list2cmdline(args) + "\n\n")
@@ -745,7 +780,7 @@ class Runner:
                     proc.wait()
                     raise Cancelled(mid)
                 try:
-                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as r:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/{'v1/models' if speech else 'health'}", timeout=2) as r:
                         if r.status == 200:
                             break
                 except OSError:
@@ -784,6 +819,18 @@ class Runner:
             raise
         except Exception as e:
             self.error = f"{mid}: {e}"
+            if stopped and prev and prev != mid and prev in self.app.scan():
+                # it failed after the old model made room: bring that one back rather than leave nothing
+                def back():
+                    with self.cond:
+                        if not self.current and not self.loading and self.want == mid:
+                            err = self.error
+                            try:
+                                self._start(prev)
+                            except Exception:  # noqa: BLE001
+                                pass
+                            self.error = err
+                threading.Thread(target=back, daemon=True).start()
             raise
         finally:
             self.loading = None

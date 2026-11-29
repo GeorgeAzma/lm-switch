@@ -30,7 +30,9 @@ def default_cmake_args():
     args = ["-DCMAKE_BUILD_TYPE=Release", "-DLLAMA_CURL=OFF", "-DBUILD_SHARED_LIBS=OFF",
             "-DLLAMA_USE_PREBUILT_UI=OFF", "-DLLAMA_BUILD_UI=OFF"]
     if shutil.which("nvcc") or os.environ.get("CUDA_PATH"):
-        args += ["-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=native"]
+        # every K/V cache pair gets a flash-attention kernel: without it a mixed pair (K q8_0, V q4_0)
+        # leaves the fast path and reads prompts and writes far slower
+        args += ["-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=native", "-DGGML_CUDA_FA_ALL_QUANTS=ON"]
     return args
 
 
@@ -72,8 +74,12 @@ class Fork:
                 self.info = json.load(f)
         return bool(self.info.get("server")) and os.path.exists(self.info["server"])
 
+    @property
+    def kind(self):
+        return self.info.get("kind", "llama")
+
     def supports(self, arch, types):
-        if not self.ready:
+        if not self.ready or self.kind != "llama":
             return False
         return arch in self.info["archs"] and set(types) <= set(self.info["types"])
 
@@ -157,6 +163,11 @@ class Fork:
                 self._run(log, ["git", "remote", "set-url", "origin", self.cfg["url"]], self.src)
                 self._run(log, ["git", "fetch", "--depth", "1", "origin", ref], self.src)
                 self._run(log, ["git", "checkout", "-q", "--force", "FETCH_HEAD"], self.src)
+                if os.path.exists(os.path.join(self.src, ".gitmodules")):     # speech.cpp keeps its ggml there
+                    self._run(log, ["git", "submodule", "update", "--init", "--depth", "1", "--recursive"], self.src)
+                # what kind of engine: llama.cpp and its forks serve text models, speech.cpp speech models
+                kind = "speech" if os.path.exists(os.path.join(self.src, "include", "speech.h")) else "llama"
+                targets, main = (["speech-cli"], "speech") if kind == "speech" else (["llama-server", "llama-quantize"], "llama-server")
                 commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=self.src,
                                         capture_output=True, text=True, creationflags=NOWIN).stdout.strip()
 
@@ -166,14 +177,14 @@ class Fork:
                 self._run(log, ["cmake", "-S", self.src, "-B", self.build, *gen, *args], msvc=True)
                 self.step = "compiling"
                 self._run(log, ["cmake", "--build", self.build, "--config", "Release",
-                                "--target", "llama-server", "llama-quantize", "-j", str(os.cpu_count() or 4)], msvc=True)
+                                "--target", *targets, "-j", str(os.cpu_count() or 4)], msvc=True)
 
-                exe = "llama-server.exe" if os.name == "nt" else "llama-server"
+                exe = main + (".exe" if os.name == "nt" else "")
                 found = glob.glob(os.path.join(self.build, "**", exe), recursive=True)
                 if not found:
-                    raise RuntimeError("build finished but llama-server was not found")
+                    raise RuntimeError(f"build finished but {main} was not found")
                 q = glob.glob(os.path.join(self.build, "**", "llama-quantize" + (".exe" if os.name == "nt" else "")), recursive=True)
-                self.info = {"commit": commit, "built_at": time.strftime("%Y-%m-%d %H:%M"),
+                self.info = {"commit": commit, "built_at": time.strftime("%Y-%m-%d %H:%M"), "kind": kind,
                              "server": os.path.abspath(found[0]), "quantize": os.path.abspath(q[0]) if q else None,
                              **self._scan()}
                 with open(self.info_path, "w") as f:

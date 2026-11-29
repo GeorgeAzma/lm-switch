@@ -166,9 +166,12 @@ def describe(headers, total_size):
     tokens = meta.get("tokenizer.ggml.tokens")
     n_vocab = tokens["len"] if isinstance(tokens, dict) else len(tokens or [])
     pooling = int(g("pooling_type", 0) or 0)     # 1 mean, 2 cls, 3 last, 4 rank
-    kind = ("decide" if g("decision.type") else "rerank" if pooling == 4 else "embed" if pooling else "chat")
+    kind = ("speech" if meta.get("speech.task") else "decide" if g("decision.type") else "rerank" if pooling == 4
+            else "embed" if pooling else "chat")
     return {
         "kind": kind,
+        "task": meta.get("speech.task"),          # speech.cpp: synthesis, recognition, dialogue, ...
+        "speech_requires": meta.get("speech.requires"),
         "sampling": {k[17:]: v for k, v in meta.items() if k.startswith("general.sampling.")},
         "arch": arch,
         "name": meta.get("general.name"),

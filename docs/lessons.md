@@ -35,3 +35,7 @@
 - VRAM formula vs new architectures: Inkling 2 (looped, 200k vocab) had 2x the cache and 25x the compute buffer the formula gave. lm-switch now asks llama.cpp: `-lv 4 --fit on` prints `common_memory_breakdown_print: | - CUDA0 ... | total = free + (self = model + context + compute) + unaccounted |` within ~1 s, before loading tensors. Probed at 4k and 16k context, cached in data/probes.json.
 - With experts on the CPU, llama.cpp copies them to the GPU for prompt batches (op offload): +6 GB compute buffer on Inkling. lm-switch passes --no-op-offload whenever weights sit on the CPU.
 - Loading with mmap off copies CPU weights into RAM; Inkling ran Windows down to 1.7 GB free and stalled for 10+ min. Loads that pin RAM must fit with 3 GB to spare; a watchdog stops the server below 1 GB free.
+
+- Mixed K/V cache types (K q8_0, V q4_0) only have flash-attention kernels when CUDA is built with GGML_CUDA_FA_ALL_QUANTS=ON (check the FA_QUANTS list in llama-server's system_info line). Without it the mixed pair runs far slower. Default cmake args now set it.
+- A load that fails must not cost the running model: _start checks everything (engine, file, RAM) before stopping the old server, and reloads the old one if the new one fails after the stop.
+- speech.cpp GGUFs carry speech.task (synthesis, recognition, detection, diarization, enhancement, dialogue) and speech.requires; they run with `speech serve FILE`, health at /v1/models, calls on the /v1/dialogue WebSocket (start JSON, then raw 16-bit PCM both ways, text events).

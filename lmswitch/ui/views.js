@@ -4,7 +4,7 @@ let view = "";
 const activeView = () => view;
 function showView() {
   const kind = MODELS.find(m => m.id === current())?.shape?.kind || "chat";
-  const next = kind === "decide" ? "decide" : kind === "embed" || kind === "rerank" ? "embed" : "chat";
+  const next = kind === "decide" ? "decide" : kind === "embed" || kind === "rerank" ? "embed" : kind === "speech" ? "speech" : "chat";
   const key = next + current();
   const sl = $("#msgs .sysline");
   if (next === "chat" && !sl?.querySelector("textarea, [contenteditable=true]")) {
@@ -14,9 +14,12 @@ function showView() {
   if (key === showView.key) return;
   showView.key = key; view = next;
   $("#chatview").hidden = next !== "chat"; $("#decide").hidden = next !== "decide"; $("#embed").hidden = next !== "embed";
+  $("#speech").hidden = next !== "speech";
+  if (next !== "speech") hangUp?.();
   $("#new-chat").hidden = next !== "chat" || !T.n.r.kids.length;
   if (next !== "decide" && scene.cam) camOff();
-  viewDrop = next === "decide" ? decideDrop : next === "embed" ? embedDrop : null;
+  viewDrop = next === "decide" ? decideDrop : next === "embed" ? embedDrop : next === "speech" ? speechDrop : null;
+  if (next === "speech") renderSpeech();
   if (next === "decide") { renderDecide(); ask(); }
   if (next === "embed") renderEmbed();
 }

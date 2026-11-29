@@ -108,7 +108,12 @@ code, pre, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospa
 .msg.bot h1, .msg.bot h2, .msg.bot h3 { font-size: 16px; margin: 16px 0 8px; }
 .msg.bot ul, .msg.bot ol { padding-left: 24px; margin: 0 0 12px; }
 .msg .think { color: var(--ink-2); font-size: 13px; margin-bottom: 8px; }
-.msg .think summary { cursor: pointer; list-style: none; }
+.msg .think summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.msg .think summary::-webkit-details-marker { display: none; }
+.msg .think summary:hover { color: var(--ink); }
+.msg .think summary .icon { width: 14px; height: 14px; flex: none; transition: transform .15s; }
+.msg .think[open] summary .icon { transform: rotate(90deg); }
+.msg .think summary .now { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .7; font-style: italic; }
 .msg .think div { white-space: pre-wrap; border-left: 2px solid var(--line); padding-left: 12px; margin-top: 8px; }
 .msg .meta { display: inline-flex; align-items: center; gap: 8px; margin-top: 4px; }
 .msg .err { color: var(--bad); white-space: pre-wrap; }
@@ -130,6 +135,9 @@ code, pre, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospa
 .chip button:hover { color: var(--ink); background: var(--line); }
 .chip .icon { width: 14px; height: 14px; }
 .chip.wont { color: var(--warm); }
+.msg .echips { justify-content: flex-end; margin-bottom: 6px; }
+.chip.rec-btn { padding: 4px; color: var(--ink-2); }
+.chip.rec-btn.rec { color: var(--bad); }
 .send { width: 32px; height: 32px; border-radius: 10px; background: var(--ink); color: var(--bg); display: grid; place-items: center; flex: none; }
 .send:disabled { opacity: .3; cursor: default; }
 
@@ -332,3 +340,22 @@ main.drop::after { content: ""; position: absolute; inset: 8px; border: 2px dash
 #tip .pair { display: flex; gap: 6px; }
 #tip .pair + .pair { margin-top: 2px; }
 #tip .pair::before { content: ""; flex: none; width: 6px; height: 6px; margin-top: 6px; border-radius: 50%; background: var(--accent); }
+/* speech: a call, a voice, a transcript; one column, the main control large */
+.speech { overflow: auto; padding: 32px max(24px, calc(50% - 320px)); }
+.scol { display: flex; flex-direction: column; gap: 12px; }
+.srow { display: flex; gap: 8px; align-items: center; }
+.srow > .sfield { flex: 1; min-width: 0; }
+.sfield { padding: 8px 12px; border-radius: 10px; background: var(--pill); font: inherit; color: var(--ink); border: 0; resize: vertical; }
+.sgo { display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; height: 36px; border-radius: 10px; background: var(--pill); color: var(--ink); }
+.sgo:hover { background: var(--pill-hover); }
+.sgo.rec { color: var(--bad); }
+.sgo .icon { width: 16px; height: 16px; }
+.sout { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.sout.heard { display: block; white-space: pre-wrap; line-height: 1.6; }
+.callrow { display: flex; align-items: center; gap: 16px; justify-content: center; padding: 16px 0; }
+.callbtn { width: 72px; height: 72px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: #fff; }
+.callbtn.on { background: var(--bad); }
+.callbtn .icon { width: 28px; height: 28px; }
+.speech .lvl { width: 6px; height: 40px; border-radius: 3px; background: linear-gradient(to top, var(--accent) calc(var(--lvl, 0) * 100%), var(--pill) 0); }
+.said { max-height: 40vh; overflow: auto; color: var(--ink); }
+.said p { margin: 0 0 6px; }

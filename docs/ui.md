@@ -3,7 +3,10 @@
 Intent: **talk to a model that runs well on this machine**, here or from another tool.
 Everything else (finding, downloading, engines, VRAM) only serves that, so it lives on the model.
 
-One screen: the conversation fills the window, and a library rail lists models.
+One screen: what the model does fills the window, and a library rail lists models. The main area follows
+the model's kind: a chat for text models, a scene and questions for decision models, a map for embedding
+models, and for speech models (speech.cpp) a call (dialogue), a box to hear text said (synthesis) or a
+recorder that writes down what was said (recognition).
 
 - **Library rail.** Each row is a model and its *fit bar*. Click a row to chat with that model; it loads.
   The loaded model's row is lit.

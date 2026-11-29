@@ -89,8 +89,14 @@ function paint(el, m) {
     return el.replaceChildren(...kids.filter(Boolean));
   }
   if (m.reasoning) {
-    const d = h("details", { cls: "think" }, h("summary", {}, m.thinkMs ? `Thought for ${Math.max(1, Math.round(m.thinkMs / 1000))}s` : "Thinking…"), h("div", {}, m.reasoning));
-    if (el.querySelector("details")?.open) d.open = true;
+    // the thought folds under one line with a chevron; while it thinks, that line is its latest thought.
+    // Open or shut stays with the message, through every repaint.
+    const last = !m.thinkMs && m.reasoning.trim().split("\n").pop().slice(-120);
+    const d = h("details", { cls: "think", ontoggle: e => { m.thinkOpen = e.target.open; save(); } },
+      h("summary", {}, icon("right"), h("span", {}, m.thinkMs ? `Thought for ${Math.max(1, Math.round(m.thinkMs / 1000))}s` : "Thinking"),
+        last && !m.thinkOpen ? h("span", { cls: "now" }, last) : null),
+      h("div", {}, m.reasoning));
+    d.open = !!m.thinkOpen;
     kids.push(d);
   }
   const body = h("div", {}); body.innerHTML = md(m.content || ""); kids.push(body);
@@ -103,7 +109,7 @@ function paint(el, m) {
     kids.push(h("div", { cls: "tools" }, versions(m),
       tool("retry", "Retry", () => retry(m)), tool("copy", "Copy", () => copyText(m.content)),
       modelCaps().includes("speech") && m.content && tool("speak", "Read aloud", ev => speak(m, ev.currentTarget)),
-      meta.length && h("span", { cls: "meta", "data-tip": m.metaTip || null }, pills)));
+      meta.length ? h("span", { cls: "meta", "data-tip": m.metaTip || null }, pills) : null));
   }
   el.replaceChildren(...kids);
 }
@@ -122,22 +128,36 @@ function editMsg(el, m) {
   if (streaming) return;
   const ta = h("textarea", { cls: "bubble edit", rows: 1 });
   ta.value = m.content || "";
+  // its pictures and recordings come along as chips: × drops one, the mic records another
+  const files = [...(m.files || [])], chips = h("div", { cls: "chips echips" });
+  const keep = e => e.preventDefault();                     // pressing a chip button keeps the edit open
+  const drawChips = () => chips.replaceChildren(...files.map((f, i) => h("span", { cls: "chip", title: f.name },
+    f.kind === "image" ? h("img", { src: f.url }) : null,
+    f.kind === "audio" ? h("button", { title: "Play", onpointerdown: keep, onclick: () => new Audio(f.url).play() }, icon("speak")) : null,
+    h("span", {}, f.name), h("button", { title: "Remove", onpointerdown: keep, onclick: () => { files.splice(i, 1); drawChips(); } }, icon("x")))),
+    !modelCaps().includes("audio") ? null : h("button", { cls: "chip rec-btn" + (rec ? " rec" : ""), title: rec ? "Stop" : "Record", onpointerdown: keep,
+      onclick: () => rec ? stopRec(false) : startRec(f => { files.push(f); drawChips(); }).then(drawChips) }, icon("mic")));
+  drawChips();
+  el.querySelector(".files")?.replaceWith(chips);
+  if (!chips.isConnected) el.prepend(chips);
   const bubble = el.querySelector(".bubble");
-  bubble ? bubble.replaceWith(ta) : el.prepend(ta);
+  bubble ? bubble.replaceWith(ta) : chips.after(ta);
   const fit = () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; };
   fit(); ta.oninput = fit; ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
   ta.onkeydown = e => {
     if (e.key === "Escape") { e.stopPropagation(); paint(el, m); }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      const text = ta.value.trim(); if (!text && !m.files?.length) return;
-      if (text === m.content) return paint(el, m);
+      const text = ta.value.trim(); if (!text && !files.length) return;
+      const same = files.length === (m.files || []).length && files.every((f, i) => f === m.files[i]);
+      if (text === m.content && same) return paint(el, m);
+      if (rec) stopRec(false);
       remember(text);
-      const u = add(parentOf(m), { role: "user", content: text, files: m.files });
+      const u = add(parentOf(m), { role: "user", content: text, files });
       generate(add(u, { role: "assistant", content: "", pending: true }));
     }
   };
-  ta.onblur = () => ta.isConnected && paint(el, m);
+  ta.onblur = () => { if (ta.isConnected && !rec) paint(el, m); };
 }
 
 function retry(m) {
@@ -323,7 +343,8 @@ function wavBlob(samples, rate) {
 // ---------------------------------------------------------------- microphone: click to record, click again (or send) to stop
 let rec = null;
 $("#mic").onclick = () => rec ? stopRec(false) : startRec();
-async function startRec() {
+const toComposer = f => { pending.push(f); renderChips(); };
+async function startRec(onFile = toComposer) {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     const mr = new MediaRecorder(stream), parts = [];
@@ -333,8 +354,7 @@ async function startRec() {
       const r = rec; rec = null; stream.getTracks().forEach(t => t.stop());
       $("#mic").classList.remove("rec"); clearInterval(r.tick); $("#mic").title = "Record";
       const secs = Math.round((Date.now() - r.t0) / 1000);
-      pending.push({ kind: "audio", name: `Recording ${secs}s`, url: await toWav(new Blob(r.parts, { type: mr.mimeType })) });
-      renderChips();
+      onFile({ kind: "audio", name: `Recording ${secs}s`, url: await toWav(new Blob(r.parts, { type: mr.mimeType })) });
       if (r.send) $("#composer").requestSubmit();
     };
     mr.start();

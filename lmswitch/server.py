@@ -209,6 +209,7 @@ def make_handler(app: core.App, on_exit=None, on_active=None):
                     name = data.get("model", "")
                 except (ValueError, AttributeError):
                     data = None
+            name = name or dict(urllib.parse.parse_qsl(query)).get("model", "")    # a file upload names it in the URL
             port = app.runner.acquire(name, media=has_media(data))
             if isinstance(data, dict) and method == "POST":
                 data = app.request_defaults(app.runner.current["model"], path, data)
