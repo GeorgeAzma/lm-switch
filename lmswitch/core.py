@@ -87,7 +87,7 @@ class App:
         self.save()
 
     # ------------------------------------------------------------ forks
-    def add_fork(self, name, url, ref="master", cmake_args=None, server_args=None):
+    def add_fork(self, name, url, ref="", cmake_args=None, server_args=None):    # no ref: the repo's default branch
         c = {"url": url, "ref": ref or "HEAD"}
         if cmake_args:
             c["cmake_args"] = cmake_args

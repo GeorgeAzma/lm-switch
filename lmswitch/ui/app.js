@@ -217,7 +217,8 @@ function modelRow(m) {
   const loaded = r.current?.model === m.id, loading = r.loading === m.id;
   const failed = !loading && !loaded && r.error?.startsWith(m.id + ":") && r.error.slice(m.id.length + 1).trim();
   const fork = S.forks.find(f => f.name === m.fork);
-  const building = !m.fork && S.forks.find(f => f.status === "working");
+  // only the engine this model waits for counts as building for it
+  const building = !m.fork && !m.suggest_fork && S.forks.find(f => f.status === "working" && (m.pending_fork?.name === f.name || m.fork_reason?.includes(f.name)));
   const eng = m.fork ? h("span", { cls: "eng", onclick: e => enginePop(e, m) }, m.fork)
     : building ? h("span", { cls: "eng", onclick: e => enginePop(e, m) }, `building ${building.name}` + (building.progress != null ? ` ${Math.round(building.progress * 100)}%` : ""))
     : m.suggest_fork ? h("span", { cls: "eng bad", title: m.suggest_fork.url, onclick: e => { e.stopPropagation(); addFork(m.suggest_fork.url); } }, `get ${m.suggest_fork.name}`)
