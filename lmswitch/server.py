@@ -227,7 +227,8 @@ def make_handler(app: core.App, on_exit=None, on_active=None):
                 body = json.dumps(data).encode()
             try:
                 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3600)
-                hdrs = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
+                # the browser's origin is this app, not the engine: sd-server refuses foreign origins
+                hdrs = {k: v for k, v in self.headers.items() if k.lower() not in HOP | {"origin", "referer"}}
                 conn.request(method, path + (f"?{query}" if query else ""), body=body or None, headers=hdrs)
                 r = conn.getresponse()
                 self.send_response(r.status)

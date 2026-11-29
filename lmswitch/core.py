@@ -319,7 +319,7 @@ class App:
             parts = self.parts(shape["family"])
             shape["defaults"] = diffusion_defaults(shape["family"], os.path.basename(m["files"][0]))
             info = self.evaluate(shape, s, hw, sum(p["size"] for p in parts))
-            info["caps"] = ["video"] if shape["video"] else ["image"]
+            info["caps"] = []                    # it makes pictures; it takes none in (caps are inputs)
             return {**m, **self.with_suggestion(info, self.repo_of(m)), "settings": s, "repo": self.repo_of(m),
                     "parts": parts, "projector_bytes": 0, "drafter_bytes": 0}
         proj = self.projector(m)

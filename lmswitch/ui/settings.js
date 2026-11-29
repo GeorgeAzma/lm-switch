@@ -69,9 +69,9 @@ const SET = [
 const ubCost = m => ((["embed", "rerank"].includes(m.shape?.kind) ? 30 : 56) * (m.shape?.n_embd || 4096) + 2 * (m.plan?.ctx || 4096))
   * (m.shape?.mtp && m.settings?.mtp !== false ? 1.8 : 1);
 const embedB = m => ["embed", "rerank"].includes(m.shape?.kind) ? Math.min(m.plan?.ctx || 8192, 8192) : 0;
-const settingsFor = m => SET.filter(m.shape?.kind === "diffusion"
-  ? d => d.g === "Pictures" || d.k === "seed" || d.k === "args"
-  : d => d.g !== "Pictures" && (d.g !== "Answers" || m.shape?.kind === "chat") && (!d.only || d.only(m)));
+const settingsFor = m => m.shape?.kind === "diffusion"     // a picture's seed is one of its settings
+  ? SET.filter(d => d.g === "Pictures" || d.k === "seed" || d.k === "args").map(d => d.k === "seed" ? { ...d, g: "Pictures", core: true } : d)
+  : SET.filter(d => d.g !== "Pictures" && (d.g !== "Answers" || m.shape?.kind === "chat") && (!d.only || d.only(m)));
 const val = (d, m) => typeof d === "function" ? d(m) : d;
 
 const moreOpen = JSON.parse(localStorage.setMore || "{}");
